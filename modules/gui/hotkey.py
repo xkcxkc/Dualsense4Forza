@@ -36,11 +36,15 @@ def parse_hotkey(spec: str) -> tuple[int, int] | None:
 
 
 class GlobalHotkeyFilter(QAbstractNativeEventFilter):
+    """Support one or more named global hotkey slots on a single native filter."""
+
     def __init__(self, callback):
         super().__init__()
         self.callback = callback
-        self._binding = None
-        self._id = 0x4610
+        self._slots: dict[str, tuple[int, int, tuple[int, int], object]] = {}
+        self._slot_bases: dict[str, int] = {"default": 0x4610, "hud": 0x4612}
+        self._next_base = 0x4614
+        self._filter_installed = False
 
     @staticmethod
     def supported():
@@ -48,47 +52,82 @@ class GlobalHotkeyFilter(QAbstractNativeEventFilter):
                 and os.getenv("QT_QPA_PLATFORM", "").lower() != "offscreen"
                 and QApplication.platformName() != "offscreen")
 
+    def _base_for(self, slot: str) -> int:
+        if slot not in self._slot_bases:
+            self._slot_bases[slot] = self._next_base
+            self._next_base += 2
+        return self._slot_bases[slot]
+
+    def _ensure_filter(self, installed: bool) -> None:
+        app = QApplication.instance()
+        if app is None:
+            self._filter_installed = False
+            return
+        if installed and not self._filter_installed:
+            app.installNativeEventFilter(self)
+            self._filter_installed = True
+        elif not installed and self._filter_installed:
+            app.removeNativeEventFilter(self)
+            self._filter_installed = False
+
     def register(self, hwnd: int, spec: str) -> bool:
+        return self.register_slot("default", hwnd, spec, self.callback)
+
+    def register_slot(self, slot: str, hwnd: int, spec: str, callback) -> bool:
         keys = parse_hotkey(spec)
         if not keys or not hwnd or not self.supported():
-            log.warning("当前窗口或平台无法注册快捷键 %s", spec)
+            log.warning("当前窗口或平台无法注册快捷键 %s (%s)", spec, slot)
             return False
-        if self._binding == (hwnd, keys):
+        existing = self._slots.get(slot)
+        if existing is not None and existing[1] == hwnd and existing[2] == keys:
+            self._slots[slot] = (existing[0], hwnd, keys, callback)
+            self._ensure_filter(True)
             return True
-        # 先尝试新组合，注册失败时保留原快捷键。
-        new_id = self._id ^ 1
+        # 先尝试新 ID，注册失败时保留原快捷键。
+        new_id = (existing[0] ^ 1) if existing is not None else self._base_for(slot)
         try:
             if not ctypes.windll.user32.RegisterHotKey(
                     wintypes.HWND(hwnd), new_id, keys[0] | 0x4000, keys[1]):
-                log.warning("系统拒绝注册快捷键 %s", spec)
+                log.warning("系统拒绝注册快捷键 %s (%s)", spec, slot)
                 return False
         except (OSError, AttributeError, TypeError, OverflowError, ctypes.ArgumentError):
-            log.warning("注册快捷键失败 %s", spec)
+            log.warning("注册快捷键失败 %s (%s)", spec, slot)
             return False
-        self.unregister()
-        self._id = new_id
-        self._binding = hwnd, keys
-        QApplication.instance().installNativeEventFilter(self)
+        if existing is not None:
+            try:
+                if not ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(existing[1]), existing[0]):
+                    log.warning("注销旧快捷键失败 (%s)", slot)
+            except (OSError, AttributeError):
+                log.warning("系统快捷键服务不可用")
+        self._slots[slot] = (new_id, hwnd, keys, callback)
+        self._ensure_filter(True)
         return True
 
-    def unregister(self):
-        if self._binding is None:
+    def unregister_slot(self, slot: str) -> None:
+        existing = self._slots.pop(slot, None)
+        if existing is None:
             return
-        hwnd, _ = self._binding
-        self._binding = None
-        if QApplication.instance():
-            QApplication.instance().removeNativeEventFilter(self)
+        hotkey_id, hwnd, _, _ = existing
         try:
-            if not ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), self._id):
-                log.warning("注销快捷键失败")
+            if not ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(hwnd), hotkey_id):
+                log.warning("注销快捷键失败 (%s)", slot)
         except (OSError, AttributeError):
             log.warning("系统快捷键服务不可用")
+        if not self._slots:
+            self._ensure_filter(False)
+
+    def unregister(self) -> None:
+        for slot in list(self._slots.keys()):
+            self.unregister_slot(slot)
+        self._ensure_filter(False)
 
     def nativeEventFilter(self, eventType, message):
-        if self._binding and message and bytes(eventType) in (
+        if self._slots and message and bytes(eventType) in (
                 b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == WM_HOTKEY and msg.wParam == self._id and msg.hWnd == self._binding[0]:
-                self.callback()
-                return True, 0
+            if msg.message == WM_HOTKEY:
+                for hotkey_id, hwnd, _, callback in list(self._slots.values()):
+                    if msg.wParam == hotkey_id and msg.hWnd == hwnd:
+                        callback()
+                        return True, 0
         return False, 0

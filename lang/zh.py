@@ -159,4 +159,37 @@ STRINGS = {
     "Language": "界面语言",
     "Restart app to apply language change.": "重启程序后生效新语言。",
     "Apply System Settings": "应用系统设置",
+
+    # Coach & Post-Race Review
+    "Coach": "赛后复盘",
+    "Session": "比赛场次",
+    "Refresh": "刷新",
+    "Review": "复盘",
+    "Replay": "回放",
+    "Set as Live Delta PB": "设为实时 Delta 参考圈",
+    "Pick a session to view 2D track map": "选择一场比赛以查看 2D 赛道失误热力图",
+    "Click a corner on the track map to compare laps": "点击赛道图上的弯角以对比双圈曲线",
+
+    # In-Game HUD Overlay
+    "Toggle HUD": "显示/隐藏悬浮 HUD",
+    "Drag HUD": "拖拽 HUD",
+    "Unlock HUD Drag": "解锁/锁定 HUD 拖拽",
+    "Reset HUD Position": "重置 HUD 默认位置",
+    "Global HUD Toggle Hotkey": "HUD 显隐快捷键",
+    "In-Game HUD Overlay": "游戏内悬浮 HUD",
+    "Enable HUD Overlay": "启用悬浮 HUD（鼠标穿透）",
+    "Auto-hide HUD outside racing": "非比赛状态自动隐藏 HUD",
+    "Show mirror delta & shift lights": "显示后视镜下方秒差 + 换挡灯",
+    "Show car-body pedal trace": "显示车身处油/刹曲线滚动条",
+    "HUD Opacity": "HUD 透明度",
+    "HUD Scale": "HUD 缩放",
+
+    # Per-Car Auto-Profiles
+    "Per-Car Auto-Profile": "按车自动记忆微调",
+    "Auto-remember tuning per car": "换车自动切换专属微调",
+    "Current Car": "当前车辆",
+    "Custom override": "已独立微调",
+    "Using default": "使用默认配置",
+    "No car detected (edits save to global default)": "未检测到车辆（修改将保存到通用默认）",
+    "Reset Car to Default": "重置当前车辆为默认",
 }

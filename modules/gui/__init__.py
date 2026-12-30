@@ -64,6 +64,7 @@ def run_gui(settings: Settings, engine: RuntimeEngine, start_minimized: bool = F
     app.aboutToQuit.connect(window.shutdown)
     try:
         window.register_hotkey(settings.hotkey_toggle)
+        window.register_hud_hotkey(settings.hotkey_hud_toggle)
         engine.start()
         if replay_path:
             window.start_replay(replay_path)

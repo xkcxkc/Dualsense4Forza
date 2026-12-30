@@ -34,6 +34,10 @@ class TrayController(QObject):
         self.menu = QMenu(window)
         self.menu.addAction(t("Open Dashboard"), window.open_dashboard)
         self.toggle = self.menu.addAction(t("Toggle Feedback"), window.toggle_feedback)
+        self.hud_toggle = self.menu.addAction(t("Toggle HUD"), window.toggle_hud)
+        self.hud_toggle.setCheckable(True)
+        self.hud_drag = self.menu.addAction(t("Unlock HUD Drag"), window.toggle_hud_drag)
+        self.hud_drag.setCheckable(True)
         menu = self.menu.addMenu(t("Presets"))
         group = QActionGroup(menu)
         self.actions = {}
@@ -68,6 +72,14 @@ class TrayController(QObject):
         label = f'{t("Toggle Feedback")} ({self.settings.hotkey_toggle})'
         if label != self.toggle.text():
             self.toggle.setText(label)
+        hud_label = f'{t("Toggle HUD")} ({self.settings.hotkey_hud_toggle})'
+        if hud_label != self.hud_toggle.text():
+            self.hud_toggle.setText(hud_label)
+        if self.hud_toggle.isChecked() != bool(self.settings.hud_enabled):
+            self.hud_toggle.setChecked(bool(self.settings.hud_enabled))
+        drag = bool(self.window.hud.drag_mode) if hasattr(self.window, "hud") else False
+        if self.hud_drag.isChecked() != drag:
+            self.hud_drag.setChecked(drag)
         for key, action in self.actions.items():
             if action.isChecked() != (key == self.settings.preset_name):
                 action.setChecked(key == self.settings.preset_name)

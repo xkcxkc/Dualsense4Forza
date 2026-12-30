@@ -21,11 +21,13 @@ from modules.config.settings import PRESET_META, VALID_L2_MODES, apply_preset
 from modules.dualsense.hid_transport import enumerate_dualsenses
 from modules.dualsense.vcm_audio import list_audio_devices
 from modules.engine import LiveSnapshot, RuntimeEngine
+from .coach_widget import CoachTabWidget
 from .dashboard_widgets import (
     AMBER, BLUE, GREEN, MUTED, PURPLE, RED, DynoShiftWidget, FeedbackMonitorWidget,
     FourWheelGripWidget, InputTraceWidget,
 )
 from .hotkey import GlobalHotkeyFilter, parse_hotkey
+from .hud_overlay import HUDOverlayController
 
 log = logging.getLogger(__name__)
 _STYLE = """
@@ -95,6 +97,7 @@ class MainWindow(QMainWindow):
         self._force_quit = self._notified = self._recording = False
         self._devices_loaded = False
         self._replay_file = ""
+        self._seen_revision = -1
         self._tuning = {}
         self._system = {}
         self._presets = []
@@ -104,6 +107,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(_STYLE)
         self.save_timer = QTimer(self, singleShot=True, interval=300)
         self.save_timer.timeout.connect(self._save)
+        self.hud = HUDOverlayController(settings, engine, on_position_saved=self._save_globals_only)
         body = QWidget()
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
@@ -117,9 +121,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(self.strip)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
-        self._dashboard()
-        self._build_tuning(self._scroll("Tuning"))
-        self._build_system(self._scroll("Recorder & System"))
+        self._dashboard_page = self._dashboard()
+        self._coach_tab = CoachTabWidget(engine, status_cb=lambda msg: self.statusBar().showMessage(msg, 6000))
+        self.tabs.addTab(self._coach_tab, t("Coach"))
+        self._tuning_page = self._scroll("Tuning")
+        self._build_tuning(self._tuning_page)
+        self._system_page = self._scroll("Recorder & System")
+        self._build_system(self._system_page)
         self.tabs.currentChanged.connect(self._tab_changed)
         self._sync_tuning()
         self.timer = QTimer(self, interval=500)
@@ -180,8 +188,13 @@ class MainWindow(QMainWindow):
             self.speed.addItem(f"{speed}x", speed)
         self.speed.setCurrentIndex(1)
         self.speed.currentIndexChanged.connect(lambda: self.engine.set_replay_speed(self.speed.currentData()))
+        self._hud_btn = _button(f"HUD ({self.settings.hotkey_hud_toggle})", self.toggle_hud, True)
+        self._hud_btn.setChecked(self.settings.hud_enabled)
+        self._hud_drag_btn = _button("Drag HUD", self.toggle_hud_drag, True)
         layout.addLayout(_row(QLabel(t("Offline CSV Replay")), _button("Pick CSV...", self.pick_csv),
-                              self.play, self.stop, self.progress, QLabel(t("Speed")), self.speed))
+                              self.play, self.stop, self.progress, QLabel(t("Speed")), self.speed,
+                              self._hud_btn, self._hud_drag_btn))
+        return page
 
     def pick_csv(self, seed=False):
         path, _ = QFileDialog.getOpenFileName(self, t("Pick CSV..."), str(self.engine.recordings_dir()),
@@ -223,6 +236,15 @@ class MainWindow(QMainWindow):
                 self.engine.set_replay_paused(not s.replay_paused)
 
     def _build_tuning(self, layout):
+        car_bar = _group(layout, "Per-Car Auto-Profile", QHBoxLayout)
+        self._auto_car_chk = QCheckBox(t("Auto-remember tuning per car"))
+        self._auto_car_chk.setChecked(self.settings.auto_car_profiles)
+        self._auto_car_chk.toggled.connect(self._toggle_auto_car)
+        self._car_profile_lbl = QLabel(t("No car detected (edits save to global default)"))
+        self._car_profile_lbl.setStyleSheet("color:#AAB8C9")
+        car_bar.addWidget(self._auto_car_chk)
+        car_bar.addWidget(self._car_profile_lbl, 1)
+        car_bar.addWidget(_button("Reset Car to Default", self._reset_car_profile))
         layout.addLayout(self._preset_row(True))
         modes = _group(layout, "L2 Anti-Bounce Strategy", QHBoxLayout)
         self._modes = {}
@@ -384,10 +406,45 @@ class MainWindow(QMainWindow):
         if self.save_timer.isActive():
             self._save()
 
+    def _toggle_auto_car(self, enabled: bool):
+        self.settings.auto_car_profiles = bool(enabled)
+        self._save_globals_only()
+        self._update_car_profile_label(self.engine.get_snapshot())
+
+    def _reset_car_profile(self):
+        self.save_timer.stop()
+        self.engine.reset_active_car_profile()
+        self._sync_tuning()
+        self._poll()
+
+    def _update_car_profile_label(self, s: LiveSnapshot):
+        if not hasattr(self, "_car_profile_lbl"):
+            return
+        if s.active_car_ordinal > 0:
+            if not self.settings.auto_car_profiles:
+                txt = f'{t("Current Car")}: #{s.active_car_ordinal}（已关闭独立记忆）'
+                col = MUTED
+            elif s.car_profile_custom:
+                txt = f'{t("Current Car")}: #{s.active_car_ordinal}（{t("Custom override")}）'
+                col = GREEN
+            else:
+                txt = f'{t("Current Car")}: #{s.active_car_ordinal}（{t("Using default")}）'
+                col = BLUE
+        else:
+            txt = t("No car detected (edits save to global default)")
+            col = MUTED
+        if self._car_profile_lbl.text() != txt:
+            self._car_profile_lbl.setText(txt)
+            self._car_profile_lbl.setStyleSheet(f"color:{col}")
+
+    def _save_globals_only(self):
+        preferences.save(self.settings)
+
     def _save(self):
         self.save_timer.stop()
-        preferences.save(self.settings)
+        self.engine.save_tuning_for_active_car()
         self.engine.apply_settings_live()
+        self._update_car_profile_label(self.engine.get_snapshot())
 
     def _field(self, form, key, name, *args):
         value = getattr(self.settings, key)
@@ -428,10 +485,13 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(36)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
         sessions.addWidget(self.table)
         sys = _group(layout, "System & Hotkey", QFormLayout)
         self.key_input = QLineEdit(self.settings.hotkey_toggle)
         sys.addRow(t("Global Toggle Hotkey"), _row(self.key_input, _button("Apply Hotkey", self._apply_key)))
+        self.hud_key_input = QLineEdit(self.settings.hotkey_hud_toggle)
+        sys.addRow(t("Global HUD Toggle Hotkey"), _row(self.hud_key_input, _button("Apply Hotkey", self._apply_hud_key)))
         for key, label in (("start_minimized", "Start minimized to tray"),
                            ("auto_arm_on_game", "Auto-arm when game launches"),
                            ("enable_reconnect", "Auto-reconnect controller"),
@@ -439,6 +499,17 @@ class MainWindow(QMainWindow):
             self._field(sys, key, label)
         self._field(sys, "language", "Language", ("中文", "zh"), ("English", "en"))
         sys.addRow(QLabel(t("Restart app to apply language change.")))
+        hud_box = _group(layout, "In-Game HUD Overlay", QFormLayout)
+        for key, label in (
+                ("hud_enabled", "Enable HUD Overlay"),
+                ("hud_auto_hide", "Auto-hide HUD outside racing"),
+                ("hud_show_delta_shift", "Show mirror delta & shift lights"),
+                ("hud_show_pedal_trace", "Show car-body pedal trace")):
+            self._field(hud_box, key, label)
+        self._field(hud_box, "hud_opacity", "HUD Opacity", 0.25, 1.0, 0.05)
+        self._field(hud_box, "hud_scale", "HUD Scale", 0.7, 1.5, 0.05)
+        self._hud_sys_drag_btn = _button("Unlock HUD Drag", self.toggle_hud_drag, True)
+        hud_box.addRow(_row(self._hud_sys_drag_btn, _button("Reset HUD Position", self.hud.reset_positions)))
         udp = _group(layout, "UDP & Forwarding", QFormLayout)
         self._field(udp, "udp_port", "UDP Listen Port", 1, 65535, 1)
         self._field(udp, "packet_format", "Packet Format", ("dash", "dash"), ("sled", "sled"))
@@ -458,7 +529,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(_button("Apply System Settings", self.apply_system))
 
     def _tab_changed(self, index):
-        if index == 2:
+        widget = self.tabs.widget(index)
+        if widget is self._coach_tab:
+            self._coach_tab.ensure_loaded()
+        elif index == 3:
             self.refresh_sessions()
             if not self._devices_loaded:
                 self.refresh_devices()
@@ -495,7 +569,18 @@ class MainWindow(QMainWindow):
                 cell = QTableWidgetItem(str(value))
                 cell.setToolTip(str(item.path))
                 self.table.setItem(i, j, cell)
-            self.table.setCellWidget(i, 6, _button("Replay", lambda path=item.path: self.start_replay(path)))
+            actions = QWidget()
+            al = QHBoxLayout(actions)
+            al.setContentsMargins(2, 2, 2, 2)
+            al.setSpacing(4)
+            al.addWidget(_button("Replay", lambda path=item.path: self.start_replay(path)))
+            al.addWidget(_button("Review", lambda path=item.path: self.open_review(path)))
+            self.table.setCellWidget(i, 6, actions)
+
+    def open_review(self, path):
+        self.tabs.setCurrentWidget(self._coach_tab)
+        self._coach_tab.refresh_sessions()
+        self._coach_tab.load_session(path)
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, t("Recordings Folder"),
@@ -517,7 +602,17 @@ class MainWindow(QMainWindow):
             log.warning("当前平台不支持全局快捷键")
             return False
         try:
-            return self.hotkey.register(int(self.winId()), spec)
+            return self.hotkey.register_slot("default", int(self.winId()), spec, self.toggle_feedback)
+        except (RuntimeError, TypeError, ValueError, OSError) as exc:
+            log.warning("无法获取窗口句柄 %s", exc)
+            return False
+
+    def register_hud_hotkey(self, spec):
+        if not self.hotkey.supported():
+            log.warning("当前平台不支持全局快捷键")
+            return False
+        try:
+            return self.hotkey.register_slot("hud", int(self.winId()), spec, self.toggle_hud)
         except (RuntimeError, TypeError, ValueError, OSError) as exc:
             log.warning("无法获取窗口句柄 %s", exc)
             return False
@@ -530,6 +625,41 @@ class MainWindow(QMainWindow):
         self.settings.hotkey_toggle = spec
         preferences.save(self.settings)
         self._poll()
+
+    def _apply_hud_key(self):
+        spec = self.hud_key_input.text().strip()
+        if not parse_hotkey(spec) or not self.register_hud_hotkey(spec):
+            self._error(f'{t("Global HUD Toggle Hotkey")}  ×  {spec}')
+            return
+        self.settings.hotkey_hud_toggle = spec
+        preferences.save(self.settings)
+        self._sync_hud_controls()
+        self._poll()
+
+    def toggle_hud(self):
+        self.hud.toggle_enabled()
+        self._sync_hud_controls()
+        self._poll()
+
+    def toggle_hud_drag(self):
+        self.hud.set_drag_mode(not self.hud.drag_mode)
+        self._sync_hud_controls()
+        self._poll()
+
+    def _sync_hud_controls(self):
+        with QSignalBlocker(self._hud_btn):
+            self._hud_btn.setText(f"HUD ({self.settings.hotkey_hud_toggle})")
+            self._hud_btn.setChecked(bool(self.settings.hud_enabled))
+        with QSignalBlocker(self._hud_drag_btn):
+            self._hud_drag_btn.setChecked(self.hud.drag_mode)
+        if hasattr(self, "_hud_sys_drag_btn"):
+            with QSignalBlocker(self._hud_sys_drag_btn):
+                self._hud_sys_drag_btn.setChecked(self.hud.drag_mode)
+        for key in ("hud_enabled", "hud_auto_hide", "hud_show_delta_shift", "hud_show_pedal_trace"):
+            box = self._system.get(key)
+            if isinstance(box, QCheckBox):
+                with QSignalBlocker(box):
+                    box.setChecked(bool(getattr(self.settings, key)))
 
     def apply_system(self):
         changes = {}
@@ -552,7 +682,10 @@ class MainWindow(QMainWindow):
         changes["udp_forward_targets"] = targets
         for key, value in changes.items():
             setattr(self.settings, key, value)
-        self._save()
+        preferences.save(self.settings)
+        self.engine.apply_settings_live()
+        self.hud.apply_settings()
+        self._sync_hud_controls()
         self.refresh_sessions()
         self.statusBar().showMessage(f'✓  {t("Apply System Settings")}', 3000)
 
@@ -592,8 +725,14 @@ class MainWindow(QMainWindow):
     def refresh_from_snapshot(self, s: LiveSnapshot):
         if self.tray:
             self.tray.update(s)
-        if self._recording and not s.recording and self.tabs.currentIndex() == 2:
-            self.refresh_sessions()
+        if s.settings_revision != self._seen_revision:
+            self._seen_revision = s.settings_revision
+            self._sync_tuning()
+        self._update_car_profile_label(s)
+        if self._recording and not s.recording:
+            self._coach_tab.refresh_sessions()
+            if self.tabs.currentIndex() == 3:
+                self.refresh_sessions()
         self._recording = s.recording
         if self.tabs.currentIndex() == 0:
             for panel in self.panels:
@@ -687,6 +826,7 @@ class MainWindow(QMainWindow):
             return
         self._force_quit = True
         self.hotkey.unregister()
+        self.hud.shutdown()
         self.timer.stop()
         if self.tray:
             self.tray.hide()

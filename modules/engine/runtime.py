@@ -8,12 +8,12 @@ from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from time import monotonic
 
-from ..config import paths, preferences
+from ..config import car_profiles, paths, preferences
 from ..config.settings import Settings
 from ..dualsense import DualSenseHID, VCMAudioOutput, adaptive_trigger
 from ..physics import CarDynoSnapshot, HapticsMapper, HapticState, Impulse, ShiftAdvisor, TriggerMapper
 from ..telemetry import (
-    CSVReplaySource, GameProcessWatcher, SessionInfo, TelemetryFrame,
+    CSVReplaySource, DeltaTracker, GameProcessWatcher, SessionInfo, TelemetryFrame,
     TelemetryRecorder, UDPForwarder, UDPListener,
 )
 
@@ -89,6 +89,16 @@ class LiveSnapshot:
     shift_cue_active: bool = False
     shift_optimal_rpm: float = 0.0
 
+    delta_has_ref: bool = False
+    delta_s: float = 0.0
+    delta_trend: float = 0.0
+    ref_lap_time_s: float = 0.0
+    lap_progress: float = 0.0
+    max_tire_temp_f: float = 0.0
+    active_car_ordinal: int = 0
+    car_profile_custom: bool = False
+    settings_revision: int = 0
+
     recording: bool = False
     record_rows: int = 0
     record_duration_s: float = 0.0
@@ -123,6 +133,11 @@ class RuntimeEngine:
         self._retry_bind = 0.0
         self._recorder = TelemetryRecorder(s.recordings_dir, s.record_min_seconds, enabled=s.auto_record)
         self._advisor = ShiftAdvisor()
+        self._delta = DeltaTracker()
+        self._base_tuning = car_profiles.snapshot_tuning(s)
+        self._active_car_ordinal = 0
+        self._car_profile_custom = False
+        self._settings_revision = 0
         self._haptics = HapticsMapper()
         self._triggers = TriggerMapper()
         self._replay = CSVReplaySource()
@@ -182,7 +197,7 @@ class RuntimeEngine:
             if thread:
                 thread.join()
         with self._lock:
-            for close in (self._recorder.close, self._advisor.save, self.vcm.stop,
+            for close in (self._recorder.close, self._advisor.save, self._delta.save, self.vcm.stop,
                           self.hid.close, self._close_listener, self._forwarder.close):
                 try:
                     close()
@@ -358,12 +373,24 @@ class RuntimeEngine:
 
     def _process(self, f: TelemetryFrame, now: float, replay: bool):
         s = self.settings
+        if f.car_ordinal > 0 and f.car_ordinal != self._active_car_ordinal:
+            self._active_car_ordinal = f.car_ordinal
+            if s.auto_car_profiles:
+                override = car_profiles.get_car(f.car_ordinal)
+                if override is not None:
+                    car_profiles.apply_tuning(s, override)
+                    self._car_profile_custom = True
+                else:
+                    car_profiles.apply_tuning(s, self._base_tuning)
+                    self._car_profile_custom = False
+                self._settings_revision += 1
         if (not replay and not self._armed and f.is_race_on and s.auto_arm_on_game
                 and not self._user_disarmed_session):
             self.set_armed(True, False)
         dt = min(.1, now - self._last_time) if self._last_time else 1 / 60
         self._last_time = now
         cue = self._advisor.update(f, s, dt)
+        delta = self._delta.update(f, allow_save=not replay)
         if not replay and s.auto_record:
             self._recorder.push(f)
         pi = f.car_performance_index
@@ -416,6 +443,12 @@ class RuntimeEngine:
                 l2_label=out.l2_label if out else "IDLE", r2_label=out.r2_label if out else "IDLE",
                 l2_intensity=out.l2_intensity if out else 0., r2_intensity=out.r2_intensity if out else 0.,
                 shift_cue_active=bool(out and cue), shift_optimal_rpm=dyno.gear_shift_rpms.get(f.gear, 0.),
+                delta_has_ref=delta.has_ref, delta_s=delta.delta_s, delta_trend=delta.delta_trend,
+                ref_lap_time_s=delta.ref_lap_time_s, lap_progress=delta.lap_progress,
+                max_tire_temp_f=max(f.tire_temp_fl, f.tire_temp_fr, f.tire_temp_rl, f.tire_temp_rr),
+                active_car_ordinal=self._active_car_ordinal,
+                car_profile_custom=self._car_profile_custom,
+                settings_revision=self._settings_revision,
                 dyno=dyno, hid_rumble_fallback=fallback)
 
     def _change_source(self):
@@ -506,8 +539,43 @@ class RuntimeEngine:
             if self._thread:
                 self._service_audio(monotonic())
 
+    def refresh_base_tuning(self):
+        with self._lock:
+            self._base_tuning = car_profiles.snapshot_tuning(self.settings)
+
+    def save_tuning_for_active_car(self):
+        with self._lock:
+            if self.settings.auto_car_profiles and self._active_car_ordinal > 0:
+                car_profiles.save_car(self._active_car_ordinal, self.settings)
+                self._car_profile_custom = True
+                self._publish(active_car_ordinal=self._active_car_ordinal, car_profile_custom=True)
+            else:
+                self._base_tuning = car_profiles.snapshot_tuning(self.settings)
+                preferences.save(self.settings)
+
+    def reset_active_car_profile(self):
+        with self._lock:
+            if self._active_car_ordinal > 0:
+                car_profiles.delete_car(self._active_car_ordinal)
+            car_profiles.apply_tuning(self.settings, self._base_tuning)
+            self._car_profile_custom = False
+            self._settings_revision += 1
+            self._publish(
+                active_car_ordinal=self._active_car_ordinal,
+                car_profile_custom=False,
+                settings_revision=self._settings_revision,
+            )
+        self.apply_settings_live()
+
+    def seed_delta_from_csv(self, csv_path: Path | str) -> bool:
+        with self._lock:
+            if self._active or self._test_cancel:
+                self._neutral()
+            return self._delta.seed_from_csv(csv_path)
+
     def reset_defaults(self):
         preferences.reset(self.settings)
+        self.refresh_base_tuning()
         self.apply_settings_live()
 
     def test_effect(self, kind: str):

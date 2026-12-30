@@ -11,6 +11,8 @@ else:
 
 RECORDINGS_DIR = DATA / "recordings"
 CAR_DYNO_CACHE = DATA / "car_dyno_cache.json"
+LAP_REF_CACHE = DATA / "lap_ref_cache.json"
+CAR_PROFILES_PATH = DATA / "car_profiles.json"
 PREFS_PATH = DATA / "user_preferences.json"
 CRASH_LOG = DATA / "crash.log"
 

@@ -159,6 +159,18 @@ GLOBAL_FIELDS = frozenset({
     "controller_lock_serial",
     "audio_device_name",
     "language",
+    "auto_car_profiles",
+    "hud_enabled",
+    "hud_auto_hide",
+    "hud_show_delta_shift",
+    "hud_show_pedal_trace",
+    "hud_opacity",
+    "hud_scale",
+    "hud_delta_x",
+    "hud_delta_y",
+    "hud_pedal_x",
+    "hud_pedal_y",
+    "hotkey_hud_toggle",
 })
 
 
@@ -219,6 +231,7 @@ class Settings:
 
     # System & quiet residency
     hotkey_toggle: str = "F9"
+    hotkey_hud_toggle: str = "F10"
     start_minimized: bool = True
     auto_arm_on_game: bool = True
     enable_reconnect: bool = True
@@ -226,6 +239,19 @@ class Settings:
     enable_startup_pulse: bool = False
     controller_lock_serial: str = ""
     language: str = "zh"
+    auto_car_profiles: bool = True
+
+    # Minimalist in-game HUD overlay
+    hud_enabled: bool = True
+    hud_auto_hide: bool = True
+    hud_show_delta_shift: bool = True
+    hud_show_pedal_trace: bool = True
+    hud_opacity: float = 0.85
+    hud_scale: float = 1.0
+    hud_delta_x: float = 0.50
+    hud_delta_y: float = 0.132
+    hud_pedal_x: float = 0.50
+    hud_pedal_y: float = 0.785
 
 
 def apply_preset(s: Settings, name: str) -> bool:

@@ -5,6 +5,8 @@ __pycache__/
 .pytest_cache/
 data/recordings/
 data/car_dyno_cache.json
+data/lap_ref_cache.json
+data/car_profiles.json
 data/crash.log
 data/*.tmp
 data/*.bak
