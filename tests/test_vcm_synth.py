@@ -177,3 +177,53 @@ def test_haptics_open_road_and_gain_scaling():
                             tire_slip_angle_fr=0.9, tire_slip_angle_fl=0.8, gear=3)
     h_turn = m_turn.update(f_turn, Settings(micro_gain=1.0), 0.016)
     assert h_turn.micro_right > h_turn.micro_left * 2.0
+
+
+def test_curb_material_tier_differentiation():
+    from modules.config.settings import Settings
+    from modules.physics import HapticsMapper
+    from modules.telemetry.packet import TelemetryFrame
+
+    s = Settings(macro_gain=1.0, micro_gain=1.0)
+
+    # 1. 平涂缓冲区/路缘（curb=0, surf=1.8）：纯 micro 持续轻震，macro 保持 0 正交隔离
+    h_apron = HapticsMapper().update(
+        TelemetryFrame(is_race_on=True, speed_ms=40., surface_rumble_fl=1.8, gear=3), s, 0.016
+    )
+    assert h_apron.macro_left == 0.0 and h_apron.micro_left > 0.35
+
+    # 2. 四级路肩材质递增：平涂(1.5) < 中等(2.6) < 锯齿(3.8) < 香肠(6.0)
+    def eval_tier(surf: float):
+        m = HapticsMapper()
+        synth = VCMAudioSynth()
+        macs, rms_list = [], []
+        f = TelemetryFrame(is_race_on=True, speed_ms=40., wheel_on_rumble_strip_fl=1.0,
+                           surface_rumble_fl=surf, gear=3)
+        for _ in range(30):
+            st = m.update(f, s, 1 / 60)
+            macs.append(st.macro_left)
+            buf = synth.render_block(800, st)[:, 2]
+            rms_list.append(float(np.sqrt(np.mean(buf * buf))))
+        return macs, float(np.mean(rms_list[5:]))
+
+    m15, r15 = eval_tier(1.5)
+    m26, r26 = eval_tier(2.6)
+    m38, r38 = eval_tier(3.8)
+    m60, r60 = eval_tier(6.0)
+    assert max(m15) < max(m26) < max(m38) < max(m60)
+    assert r15 < r26 < r38 < r60
+    # 平涂路肩应平滑连续，锯齿路肩应有明显棱纹峰谷比
+    assert max(m15) / min(m15) < 1.4
+    assert max(m38) / min(m38) > 2.5
+
+    # 3. 左右同时压不同材质路肩：各自独立强度和频率
+    h_stereo = HapticsMapper().update(
+        TelemetryFrame(
+            is_race_on=True, speed_ms=40.,
+            wheel_on_rumble_strip_fl=1.0, surface_rumble_fl=2.6,
+            wheel_on_rumble_strip_fr=1.0, surface_rumble_fr=1.5, gear=3,
+        ), s, 0.016
+    )
+    assert h_stereo.macro_left > h_stereo.macro_right * 1.3
+    assert h_stereo.macro_freq_left != h_stereo.macro_freq_right
+

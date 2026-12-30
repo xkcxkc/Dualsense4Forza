@@ -56,6 +56,30 @@ def _ramp(x, lo, hi):
     return t * t * (3 - 2 * t)
 
 
+def _curb_profile(curb: float, surface: float, speed: float, phase: float) -> tuple[float, float]:
+    """按 FM8 路肩材质分层（平涂轻震 -> 中等 -> 锯齿重震 -> 香肠路肩）。"""
+    if curb <= 0.0:
+        return 0.0, 46.0 + 34.0 * speed
+    s_wave = math.sin(math.tau * phase)
+    if surface <= 0.0:
+        # 合成测试或未附带材质分级的路肩回退曲线
+        scale, base_p, mod_p, freq = 0.88, 0.60, 0.40, 46.0 + 34.0 * speed
+    elif surface <= 1.9:
+        # 平涂路肩（FM8 surf=1.5）：连续、柔和、偏轻
+        scale, base_p, mod_p, freq = 0.45, 0.86, 0.14, 56.0 + 26.0 * speed
+    elif surface <= 3.0:
+        # 中等路肩（FM8 surf=2.6）：明显棱纹起伏
+        scale, base_p, mod_p, freq = 0.78, 0.64, 0.36, 48.0 + 32.0 * speed
+    elif surface <= 4.5:
+        # 锯齿路肩（FM8 surf=3.8）：强烈、深沉、颗粒分明
+        scale, base_p, mod_p, freq = 1.08, 0.46, 0.54, 44.0 + 32.0 * speed
+    else:
+        # 香肠路肩 / 重度出界（FM8 surf=6.0）
+        scale, base_p, mod_p, freq = 1.25, 0.44, 0.56, 42.0 + 30.0 * speed
+    pulse = max(0.08, base_p + mod_p * s_wave)
+    return curb * scale * pulse, freq
+
+
 class HapticsMapper:
     def __init__(self):
         self.reset()
@@ -112,14 +136,17 @@ class HapticsMapper:
         spd_gate = _ramp(f.speed_kmh, 8.0, 35.0)
         out.curb_l = _unit(max(f.wheel_on_rumble_strip_fl, f.wheel_on_rumble_strip_rl))
         out.curb_r = _unit(max(f.wheel_on_rumble_strip_fr, f.wheel_on_rumble_strip_rr))
-        out.macro_freq_left = out.macro_freq_right = 46.0 + 34.0 * speed
+        surf_l = max(f.surface_rumble_fl, f.surface_rumble_rl)
+        surf_r = max(f.surface_rumble_fr, f.surface_rumble_rr)
         self.curb_phase = (self.curb_phase + max(0.0, dt_s) * (7.0 + 18.0 * speed)) % 1.0
-        pulse = 0.58 + 0.42 * math.sin(math.tau * self.curb_phase)
-        curb_amp = pulse * 0.95 * s.vcm_curb_gain
+        curb_raw_l, out.macro_freq_left = _curb_profile(out.curb_l, surf_l, speed, self.curb_phase)
+        curb_raw_r, out.macro_freq_right = _curb_profile(out.curb_r, surf_r, speed, self.curb_phase)
+        curb_ml = curb_raw_l * s.vcm_curb_gain
+        curb_mr = curb_raw_r * s.vcm_curb_gain
         road_macro_l = _ramp(self.road_env_l, 0.0025, 0.042) * 0.42 * s.vcm_suspension_gain * spd_gate
         road_macro_r = _ramp(self.road_env_r, 0.0025, 0.042) * 0.42 * s.vcm_suspension_gain * spd_gate
-        raw_ml = max(out.curb_l * curb_amp, road_macro_l) + 0.25 * min(out.curb_l * curb_amp, road_macro_l)
-        raw_mr = max(out.curb_r * curb_amp, road_macro_r) + 0.25 * min(out.curb_r * curb_amp, road_macro_r)
+        raw_ml = max(curb_ml, road_macro_l) + 0.25 * min(curb_ml, road_macro_l)
+        raw_mr = max(curb_mr, road_macro_r) + 0.25 * min(curb_mr, road_macro_r)
         out.macro_left = _cap(raw_ml * s.macro_gain, 1.5)
         out.macro_right = _cap(raw_mr * s.macro_gain, 1.5)
 
@@ -156,8 +183,13 @@ class HapticsMapper:
         road_micro_r = _ramp(self.road_env_r, 0.0018, 0.028) * 0.46 * s.vcm_surface_gain * spd_gate
 
         def micro(surface, road_micro, corner, lock, slip):
-            road = _ramp(surface, 0.0, 3.8) * _ramp(f.speed_kmh, 5.0, 20.0)
-            texture = 0.95 * road * s.vcm_surface_gain
+            spd_s = _ramp(f.speed_kmh, 5.0, 20.0)
+            if surface >= 0.4:
+                road = (0.35 + 0.65 * _unit((surface - 0.4) / 3.4)) * spd_s
+            else:
+                road = _ramp(surface, 0.0, 0.4) * 0.35 * spd_s
+            texture = 1.05 * road * s.vcm_surface_gain
+            tex_freq = (138.0 + 42.0 * speed) if surface < 2.2 else (152.0 + 55.0 * speed)
             brake = lock * s.vcm_tire_scrub_gain * (1.35 if s.l2_mode == "pure_vcm" else 1.10)
             rear_level = slip * s.vcm_tire_scrub_gain * 1.10
             total = texture + road_micro + corner + brake + rear_level
@@ -165,7 +197,7 @@ class HapticsMapper:
                 return 0.0, 190.0, 0.0
             # 以各来源振幅加权，轮胎打滑时仍保留路面纹理。
             freq = (
-                texture * (150.0 + 55.0 * speed)
+                texture * tex_freq
                 + road_micro * (155.0 + 65.0 * speed)
                 + corner * (165.0 + 70.0 * _unit(corner / 0.45))
                 + brake * (180.0 + 65.0 * lock)
@@ -175,10 +207,10 @@ class HapticsMapper:
             return _cap(total * s.micro_gain, 1.5), freq, grit
 
         out.micro_left, out.micro_freq_left, out.micro_grit_left = micro(
-            max(f.surface_rumble_fl, f.surface_rumble_rl), road_micro_l, corner_l,
+            surf_l, road_micro_l, corner_l,
             out.front_lock_l, out.rear_slip_l)
         out.micro_right, out.micro_freq_right, out.micro_grit_right = micro(
-            max(f.surface_rumble_fr, f.surface_rumble_rr), road_micro_r, corner_r,
+            surf_r, road_micro_r, corner_r,
             out.front_lock_r, out.rear_slip_r)
         rpm = _unit(f.rpm / f.max_rpm) if f.max_rpm > 0 else 0.0
         throttle = _unit(f.accel / 255.0)
