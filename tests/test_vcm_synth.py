@@ -66,12 +66,26 @@ def test_spectrum(layer, lo, hi):
 def test_shift_cue():
     synth = VCMAudioSynth()
     synth.push_impulses([impulse("shift_cue")])
-    wave = np.concatenate([synth.render_block(480, state())[:, 2] for _ in range(7)])
-    energy = np.sum(wave.reshape(70, 48)**2, axis=1)
-    assert 8 <= energy[:20].argmax() <= 12
-    assert 8 <= energy[45:65].argmax() <= 12
-    assert min(energy[:20].max(), energy[45:65].max()) > 5
-    assert not np.any(energy[20:45]) and not np.any(energy[65:])
+    buf = np.concatenate([synth.render_block(480, state()) for _ in range(12)])
+    assert not np.any(buf[:, :2])
+    energy = np.sum(buf[:, 2].reshape(120, 48) ** 2, axis=1)
+    assert energy[:38].max() > 5
+    assert energy[66:114].max() > 5
+    assert not np.any(energy[38:66]) and not np.any(energy[114:])
+
+
+def test_speaker_beep_front_channels_only():
+    synth = VCMAudioSynth()
+    synth.push_impulses([impulse("speaker_beep", left=0.4, right=0.4)])
+    buf = synth.render_block(4800, state())
+    assert np.any(buf[:, :2])
+    assert np.allclose(buf[:, 0], buf[:, 1])
+    assert not np.any(buf[:, 2:])
+    assert np.max(np.abs(buf[:, :2])) <= 0.95
+    energy = np.sum(buf[:4320, 0].reshape(90, 48) ** 2, axis=1)
+    assert energy[:26].max() > 0.5
+    assert energy[44:86].max() > 0.5
+    assert not np.any(energy[26:44]) and not np.any(energy[86:])
 
 
 def test_overdrive():

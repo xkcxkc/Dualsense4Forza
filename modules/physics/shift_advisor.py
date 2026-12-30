@@ -225,6 +225,9 @@ class ShiftAdvisor:
         if not f.is_race_on:
             self._last = None
             return None
+        if f.gear > 10:
+            # FM8 换挡过渡帧会将 Gear 置为 11，跳过以免重置状态。
+            return None
         key = f"{f.car_ordinal}:{f.car_performance_index}"
         p = self._cars.get(key)
         if p is None:

@@ -144,7 +144,7 @@ def test_slow_audio_start_does_not_block_udp(runtime):
     wait_for(lambda: audio.running)
     listener.frames.put(race(1))
     wait_for(lambda: audio.update_state.called)
-    hid.set_audio_haptics_mode.assert_called_once_with(True)
+    hid.set_audio_haptics_mode.assert_called_once_with(True, speaker_enabled=True)
     audio.start.assert_called_once()
 
 

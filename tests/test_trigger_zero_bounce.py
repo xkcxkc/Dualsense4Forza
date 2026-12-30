@@ -90,9 +90,12 @@ def test_traction_and_tap():
     f.drive_train = 2
     assert mapper.update(f, s).r2_label == "WHEELSPIN"
     cue = ShiftCueEvent(True, 2, 7000, 7200, 7500, 1, 7300)
-    assert mapper.update(f, s, 1, cue).r2_label == "SHIFT_TAP"
-    assert mapper.update(f, s, 1.059).r2_frame[1][8] == 44
-    assert mapper.update(f, s, 1.061).r2_label == "WHEELSPIN"
+    tap = mapper.update(f, s, 1, cue)
+    assert tap.r2_label == "SHIFT_TAP"
+    assert tap.r2_frame[1][8] == 34
+    assert tap.r2_intensity >= 2 / 8
+    assert mapper.update(f, s, 1.084).r2_frame[1][8] == 34
+    assert mapper.update(f, s, 1.086).r2_label == "WHEELSPIN"
 
 
 def test_stereo_and_reset():
@@ -113,3 +116,12 @@ def test_stereo_and_reset():
     assert mapper.update(f, s, 0.016) == HapticState()
     f.is_race_on, f.gear = True, 1
     assert not mapper.update(f, s, 0.016).impulses
+
+
+def test_gear_11_transition_single_shift_thump():
+    mapper, s = HapticsMapper(), Settings()
+    thumps = []
+    for g in (2, 11, 11, 3):
+        h = mapper.update(TelemetryFrame(is_race_on=True, speed_ms=40, gear=g), s, 0.016)
+        thumps.append((g, sum(1 for im in h.impulses if im.kind == "shift_thump")))
+    assert thumps == [(2, 0), (11, 0), (11, 0), (3, 1)]

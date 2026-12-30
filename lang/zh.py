@@ -117,6 +117,8 @@ STRINGS = {
     "Tire Scrub Gain": "搓胎预警增益",
     "Engine Micro Harmonic": "引擎微谐波",
     "Enable Optimal Shift Cue": "启用最佳升档提示",
+    "Enable Controller Speaker Shift Beep": "启用手柄扬声器升档提示音",
+    "Speaker Beep Volume": "手柄扬声器音量",
     "Shift Lead Time (ms)": "升档反应提前量 (ms)",
     "Shift Cue Gain": "升档提示力度",
     "Min Shift Gear": "最低提示挡位",

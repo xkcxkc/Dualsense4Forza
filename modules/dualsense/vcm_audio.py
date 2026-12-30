@@ -20,10 +20,12 @@ class VCMAudioSynth:
         self._phase = np.zeros(5)
         self._gain = np.zeros(7)
         self._voices = []
+        self._speaker_voices = []
         self._rng = np.random.default_rng(12345)
         self._noise = np.zeros(2)
         self._reset_left = 0
         self._pending = []
+        self._pending_speaker = []
         self._prepare(BLOCK_SIZE)
 
     def _prepare(self, frames):
@@ -47,7 +49,7 @@ class VCMAudioSynth:
 
     def reset(self):
         """下一次渲染先淡出旧信号，再清空相位。"""
-        if not np.any(self._gain[:5]) and not self._voices:
+        if not np.any(self._gain[:5]) and not self._voices and not self._speaker_voices:
             self._phase.fill(0)
             self._gain.fill(0)
             self._noise.fill(0)
@@ -55,14 +57,38 @@ class VCMAudioSynth:
         elif not self._reset_left:
             self._reset_left = self._ramp
         self._pending.clear()
+        self._pending_speaker.clear()
+
+    def _tone(self, freq_hz: float, duration_s: float, harmonic: float = 0.0) -> np.ndarray:
+        n = max(1, round(duration_s * self.sample_rate))
+        t = np.arange(n) / self.sample_rate
+        w = 2 * np.pi * t
+        wave = np.sin(w * freq_hz)
+        if harmonic:
+            wave = wave + harmonic * np.sin(w * freq_hz * 2.0)
+        wave *= np.sin(0.5 * np.pi * np.minimum(t / 0.003, 1.0)) ** 2
+        wave *= np.minimum((t[-1] - t) / 0.004, 1.0)
+        return wave
 
     def push_impulses(self, impulses):
         for event in impulses:
             kind = event.kind
             if kind == "shift_cue":
-                n = round(.020 * self.sample_rate)
-                pulse = np.hanning(n) * np.sin(2 * np.pi * 215 * np.arange(n) / self.sample_rate)
-                wave = np.concatenate((pulse, np.zeros(round(.025 * self.sample_rate)), pulse))
+                # DualSense 音圈共振区 125Hz 双敲（38ms ON -> 28ms 间隔 -> 48ms ON）
+                p1 = self._tone(125.0, 0.038, harmonic=0.35)
+                gap = np.zeros(round(0.028 * self.sample_rate))
+                p2 = self._tone(125.0, 0.048, harmonic=0.35)
+                wave = np.concatenate((p1, gap, p2))
+                voices = self._pending if self._reset_left else self._voices
+                voices.append(wave[:, None] * np.array([event.left, event.right]))
+            elif kind == "speaker_beep":
+                # 手柄内置扬声器 Ch0/Ch1 上扬双音提示（26ms G6 -> 18ms 间隔 -> 42ms C7）
+                b1 = self._tone(1568.0, 0.026, harmonic=0.15)
+                gap = np.zeros(round(0.018 * self.sample_rate))
+                b2 = self._tone(2093.0, 0.042, harmonic=0.15)
+                wave = np.concatenate((b1, gap, b2))
+                voices = self._pending_speaker if self._reset_left else self._speaker_voices
+                voices.append(wave[:, None] * np.array([event.left, event.right]))
             elif kind in ("impact", "shift_thump"):
                 duration = .040 if kind == "shift_thump" else max(.001, min(5., event.duration_ms / 1000))
                 t = np.arange(round(duration * self.sample_rate)) / self.sample_rate
@@ -74,10 +100,10 @@ class VCMAudioSynth:
                 wave *= np.exp(-5 * t / duration)
                 wave *= np.sin(.5 * np.pi * np.minimum(t / .002, 1)) ** 2
                 wave *= np.minimum((t[-1] - t) / .003, 1)
+                voices = self._pending if self._reset_left else self._voices
+                voices.append(wave[:, None] * np.array([event.left, event.right]))
             else:
                 continue
-            voices = self._pending if self._reset_left else self._voices
-            voices.append(wave[:, None] * np.array([event.left, event.right]))
 
     def render_block(self, frames: int, state) -> np.ndarray:
         out = np.zeros((frames, CHANNELS), dtype=np.float32)
@@ -115,15 +141,27 @@ class VCMAudioSynth:
             if len(voice) > frames:
                 remaining.append(voice[frames:])
         self._voices = remaining
+        spk = np.zeros((frames, 2), dtype=float)
+        spk_remaining = []
+        for voice in self._speaker_voices:
+            spk[:len(voice)] += voice[:frames]
+            if len(voice) > frames:
+                spk_remaining.append(voice[frames:])
+        self._speaker_voices = spk_remaining
         if self._reset_left:
-            sig *= np.maximum(self._reset_left - x - 1, 0) / self._ramp
+            fade_out = np.maximum(self._reset_left - x - 1, 0) / self._ramp
+            sig *= fade_out
+            spk *= fade_out
             self._reset_left = max(0, self._reset_left - frames)
             if not self._reset_left:
                 self._voices, self._pending = self._pending, []
+                self._speaker_voices, self._pending_speaker = self._pending_speaker, []
                 self._phase.fill(0)
                 self._gain.fill(0)
                 self._noise.fill(0)
         np.tanh(sig, out=sig)
+        np.clip(spk, -0.95, 0.95, out=spk)
+        out[:, :2] = np.nan_to_num(spk, copy=False)
         out[:, 2:] = np.nan_to_num(sig, copy=False)
         return out
 

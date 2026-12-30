@@ -280,6 +280,7 @@ class MainWindow(QMainWindow):
                 ("vcm_engine_gain", "Engine Micro Harmonic", 0, 1, .01),
                 ("shift_lead_ms", "Shift Lead Time (ms)", 0, 500, 5),
                 ("shift_cue_gain", "Shift Cue Gain", 0, 2, .05),
+                ("shift_speaker_volume", "Speaker Beep Volume", 0, 1, .05),
                 ("shift_min_gear", "Min Shift Gear", 1, 10, 1)):
             box = _number(getattr(self.settings, key), low, high, step)
             self._tuning[key] = box
@@ -291,7 +292,8 @@ class MainWindow(QMainWindow):
                 (triggers, "r2_shift_tap", "R2 Shift Tap"),
                 (vcm, "enable_vcm_audio", "Enable VCM 4ch Audio"),
                 (vcm, "vcm_fallback_hid_rumble", "HID Rumble Fallback"),
-                (vcm, "enable_shift_cue", "Enable Optimal Shift Cue")):
+                (vcm, "enable_shift_cue", "Enable Optimal Shift Cue"),
+                (vcm, "enable_shift_speaker_beep", "Enable Controller Speaker Shift Beep")):
             check = QCheckBox(t(name))
             check.toggled.connect(lambda v, k=key: self._tune(k, v))
             self._tuning[key] = check

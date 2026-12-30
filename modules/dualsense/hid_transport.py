@@ -63,12 +63,15 @@ def enumerate_dualsenses():
     return list(devices.values())
 
 
-def _report(lay, flags, triggers=_NEUTRAL, motors=(0, 0)):
+def _report(lay, flags, triggers=_NEUTRAL, motors=(0, 0), speaker_volume=None):
     buf = bytearray(lay["size"])
     base = lay["offset"]
     buf[:base] = b"\x31\x02" if base == 2 else b"\x02"
     buf[base] = flags
     buf[base + 2], buf[base + 3] = motors[1], motors[0]
+    if base == 1 and speaker_volume is not None and (flags & 0x20):
+        buf[base + 5] = max(0, min(0x64, int(speaker_volume)))
+        buf[base + 7] = 0x30  # 内部扬声器通路
     if flags & TRIG_FLAGS:
         for offset, (mode, params) in zip((base + 21, base + 10), triggers):
             buf[offset] = mode
@@ -125,6 +128,8 @@ class DualSenseHID:
         self._triggers = _NEUTRAL
         self._motors = (0, 0)
         self._audio = False
+        self._speaker = True
+        self._speaker_vol = 0x55
         self._dirty_triggers = self._dirty_mode = False
 
     @property
@@ -172,13 +177,19 @@ class DualSenseHID:
             self._dirty_triggers = True
         self._wake.set()
 
-    def set_audio_haptics_mode(self, enabled: bool, force: bool = False):
+    def set_audio_haptics_mode(self, enabled: bool, force: bool = False,
+                               speaker_enabled: bool = True, speaker_volume: int = 0x55):
+        vol = max(0, min(0x64, int(speaker_volume)))
+        spk = bool(speaker_enabled)
         with self._lock:
             if self.transport == "BT":
                 return
-            if not force and self._audio == enabled and self._motors == (0, 0):
+            if (not force and self._audio == enabled and self._motors == (0, 0)
+                    and self._speaker == spk and self._speaker_vol == vol):
                 return
             self._audio = enabled
+            self._speaker = spk
+            self._speaker_vol = vol
             self._motors = (0, 0)
             self._dirty_mode = True
         self._wake.set()
@@ -262,8 +273,14 @@ class DualSenseHID:
             mode, triggers = self._dirty_mode, self._dirty_triggers
             self._dirty_mode = self._dirty_triggers = False
             audio, motors, effects = self._audio, self._motors, self._triggers
+            speaker, speaker_vol = self._speaker, self._speaker_vol
         if mode:
-            _write(self.dev, _report(self.lay, 2 if audio else 3, motors=motors))
+            if audio:
+                flags = (0x02 | 0x20 | 0x80) if (speaker and self.lay is _USB) else 0x02
+                _write(self.dev, _report(self.lay, flags, motors=motors,
+                                         speaker_volume=speaker_vol if speaker else None))
+            else:
+                _write(self.dev, _report(self.lay, 0x03, motors=motors))
         if triggers:
             _write(self.dev, _report(self.lay, TRIG_FLAGS, effects))
 

@@ -42,7 +42,7 @@
       "r2_max_amp": 2,
       "r2_slip_start": 0.6,
       "r2_oversteer_start": 0.72,
-      "r2_shift_tap": false,
+      "r2_shift_tap": true,
       "enable_vcm_audio": true,
       "vcm_fallback_hid_rumble": true,
       "vcm_curb_gain": 1.0,
@@ -52,9 +52,11 @@
       "vcm_tire_scrub_gain": 1.0,
       "vcm_engine_gain": 0.08,
       "enable_shift_cue": true,
-      "shift_lead_ms": 140.0,
+      "shift_lead_ms": 180.0,
       "shift_cue_gain": 1.0,
-      "shift_min_gear": 1
+      "shift_min_gear": 1,
+      "enable_shift_speaker_beep": true,
+      "shift_speaker_volume": 0.4
     }
   }
 }

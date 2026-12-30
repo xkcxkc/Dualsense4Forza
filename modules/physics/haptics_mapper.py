@@ -80,10 +80,12 @@ class HapticsMapper:
             if jump > 18:
                 amp = _unit((jump - 18) / 30 * gain)
                 out.impulses.append(Impulse("impact", amp, amp, 42.0, 70.0))
-        if self.prev_gear >= 1 and f.gear >= 1 and self.prev_gear != f.gear:
+        # 忽略 FM8 换挡过渡帧（Gear=11）与空挡，避免单次换挡重复触发顿挫。
+        engaged_gear = f.gear if 1 <= f.gear <= 10 else self.prev_gear
+        if 1 <= f.gear <= 10 and self.prev_gear >= 1 and self.prev_gear != f.gear:
             amp = _unit(s.vcm_shift_thump_gain * s.macro_gain)
             out.impulses.append(Impulse("shift_thump", amp, amp, 58.0, 42.0))
-        self.prev_susp, self.prev_accel, self.prev_gear = susp, accel, f.gear
+        self.prev_susp, self.prev_accel, self.prev_gear = susp, accel, engaged_gear
 
     def update(self, frame: TelemetryFrame, s: Settings, dt_s: float,
                shift_cue: ShiftCueEvent | None = None) -> HapticState:
@@ -142,6 +144,10 @@ class HapticsMapper:
         out.engine_level = _unit(rpm * s.vcm_engine_gain * s.micro_gain)
         out.engine_freq = 55 + 60 * rpm
         if shift_cue and shift_cue.triggered:
-            amp = _unit(s.shift_cue_gain * s.throttle_shift_gain)
-            out.impulses.append(Impulse("shift_cue", amp, amp, 215.0, 65.0))
+            if s.shift_cue_gain > 0 and s.throttle_shift_gain > 0:
+                amp = _unit(max(0.65, s.shift_cue_gain * s.throttle_shift_gain))
+                out.impulses.append(Impulse("shift_cue", amp, amp, 125.0, 114.0))
+            if s.enable_shift_speaker_beep and s.shift_speaker_volume > 0.01:
+                vol = _unit(s.shift_speaker_volume)
+                out.impulses.append(Impulse("speaker_beep", vol, vol, 1568.0, 86.0))
         return out

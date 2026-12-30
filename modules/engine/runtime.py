@@ -234,13 +234,14 @@ class RuntimeEngine:
 
     def _mode(self, now):
         audio = self._audio_ready() and (self._armed or self._test_cancel is not None)
-        key = (self.hid.connected, self.hid.transport, getattr(self.hid, "dev_serial", ""), audio)
+        spk = self.settings.enable_shift_speaker_beep
+        key = (self.hid.connected, self.hid.transport, getattr(self.hid, "dev_serial", ""), audio, spk)
         if key != self._mode_key or (audio and now >= self._next_mode):
-            if audio or (self._mode_key and self._mode_key[-1]):
+            if audio or (self._mode_key and self._mode_key[3]):
                 if audio and key == self._mode_key:
-                    self.hid.set_audio_haptics_mode(True, force=True)
+                    self.hid.set_audio_haptics_mode(True, force=True, speaker_enabled=spk)
                 else:
-                    self.hid.set_audio_haptics_mode(audio)
+                    self.hid.set_audio_haptics_mode(audio, speaker_enabled=spk)
             if key != self._mode_key:
                 self._prev_triggers = None
             self._mode_key = key
@@ -546,8 +547,27 @@ class RuntimeEngine:
                                                        .32 if step else .04, 52., 245.)])
                         delay = .275
                     else:
-                        self.vcm.push_impulses([Impulse("shift_cue", .35, .35, 215., 65.)])
-                        delay = .11
+                        s = self.settings
+                        if step == 0:
+                            impulses = []
+                            if s.shift_cue_gain > 0 and s.throttle_shift_gain > 0:
+                                amp = min(1.0, max(0.65, s.shift_cue_gain * s.throttle_shift_gain))
+                                impulses.append(Impulse("shift_cue", amp, amp, 125.0, 114.0))
+                            if s.enable_shift_speaker_beep and s.shift_speaker_volume > 0.01:
+                                vol = min(1.0, max(0.0, s.shift_speaker_volume))
+                                impulses.append(Impulse("speaker_beep", vol, vol, 1568.0, 86.0))
+                            if impulses:
+                                self.vcm.push_impulses(impulses)
+                            if s.r2_shift_tap and s.throttle_shift_gain > 0.01:
+                                off = adaptive_trigger.off()
+                                tap_amp = min(3, max(2, round(3 * s.throttle_shift_gain)))
+                                self.hid.set_triggers(off, adaptive_trigger.vibrate_zones(tap_amp, 34, 0, 0))
+                            delay = 0.085
+                        else:
+                            if s.r2_shift_tap:
+                                off = adaptive_trigger.off()
+                                self.hid.set_triggers(off, off)
+                            delay = 0.10
                 if cancel.wait(delay):
                     return
         except Exception as exc:

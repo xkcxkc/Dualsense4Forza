@@ -23,7 +23,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "r2_max_amp": 2,
         "r2_slip_start": 0.60,
         "r2_oversteer_start": 0.72,
-        "r2_shift_tap": False,
+        "r2_shift_tap": True,
         "vcm_curb_gain": 1.0,
         "vcm_suspension_gain": 1.0,
         "vcm_shift_thump_gain": 0.9,
@@ -32,6 +32,8 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.08,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
+        "enable_shift_speaker_beep": True,
+        "shift_speaker_volume": 0.40,
     },
     "pure_vcm_zero_bounce": {
         "macro_gain": 1.0,
@@ -58,6 +60,8 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.08,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
+        "enable_shift_speaker_beep": True,
+        "shift_speaker_volume": 0.40,
     },
     "immersion": {
         "macro_gain": 1.35,
@@ -84,6 +88,8 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.22,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.1,
+        "enable_shift_speaker_beep": True,
+        "shift_speaker_volume": 0.45,
     },
     "abs_on_comfort": {
         "macro_gain": 0.95,
@@ -101,7 +107,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "r2_max_amp": 2,
         "r2_slip_start": 0.60,
         "r2_oversteer_start": 0.72,
-        "r2_shift_tap": False,
+        "r2_shift_tap": True,
         "vcm_curb_gain": 1.0,
         "vcm_suspension_gain": 1.0,
         "vcm_shift_thump_gain": 0.9,
@@ -110,6 +116,8 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.10,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
+        "enable_shift_speaker_beep": True,
+        "shift_speaker_volume": 0.40,
     },
 }
 
@@ -177,7 +185,7 @@ class Settings:
     r2_max_amp: int = 2
     r2_slip_start: float = 0.60
     r2_oversteer_start: float = 0.72
-    r2_shift_tap: bool = False
+    r2_shift_tap: bool = True
 
     # VCM audio haptics
     enable_vcm_audio: bool = True
@@ -192,9 +200,11 @@ class Settings:
 
     # Optimal shift advisor
     enable_shift_cue: bool = True
-    shift_lead_ms: float = 140.0
+    shift_lead_ms: float = 180.0
     shift_cue_gain: float = 1.0
     shift_min_gear: int = 1
+    enable_shift_speaker_beep: bool = True
+    shift_speaker_volume: float = 0.40
 
     # Network & telemetry recorder
     udp_host: str = "127.0.0.1"

@@ -78,10 +78,10 @@ class TriggerMapper:
         if not s.r2_shift_tap:
             self._tap_until = float("-inf")
         elif cue and cue.triggered:
-            self._tap_until = now + 0.060
-        if now < self._tap_until:
-            amp = min(2, max(1, round(2 * s.throttle_shift_gain)))
-            return _zones(amp, 44), "SHIFT_TAP", amp / 8
+            self._tap_until = now + 0.085
+        if now < self._tap_until and s.throttle_shift_gain > 0.01:
+            amp = min(3, max(2, round(3 * s.throttle_shift_gain)))
+            return _zones(amp, 34), "SHIFT_TAP", amp / 8
 
         if s.enable_r2_traction and f.speed_kmh >= 15 and f.accel >= 20 and s.r2_max_amp >= 1:
             sr = _driven_slip(f) if f.accel >= 30 else 0.0
