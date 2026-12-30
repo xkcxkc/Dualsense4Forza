@@ -126,3 +126,54 @@ def test_render_budget():
     for _ in range(100):
         synth.render_block(480, s)
     assert (perf_counter() - start) / 100 < .002
+
+
+def test_soft_knee_linear_headroom():
+    synth = VCMAudioSynth()
+    # 纯 macro_left=0.58 在 0.80 线性区内不应被全局 tanh 压缩
+    s = state(macro_left=.58, macro_freq_left=55.)
+    synth.render_block(480, s)
+    buf = synth.render_block(4800, s)[:, 2]
+    # 预期线性峰值：0.58 * max(sin(p) + 0.26*sin(2p) + 0.13*sin(3p)) ≈ 0.58 * 1.158 = 0.672
+    expected_peak = 0.58 * float(np.max(np.abs(
+        np.sin(np.linspace(0, 2 * np.pi, 4096))
+        + 0.26 * np.sin(2 * np.linspace(0, 2 * np.pi, 4096))
+        + 0.13 * np.sin(3 * np.linspace(0, 2 * np.pi, 4096))
+    )))
+    assert expected_peak < 0.80
+    assert np.max(np.abs(buf)) == pytest.approx(expected_peak, abs=0.01)
+    assert np.max(np.abs(buf)) > float(np.tanh(expected_peak)) + 0.05
+
+
+def test_haptics_open_road_and_gain_scaling():
+    from modules.config.settings import Settings
+    from modules.physics import HapticsMapper
+    from modules.telemetry.packet import TelemetryFrame
+
+    # 路肩：1.0x 已显著强于旧版，2.0x 进一步放大
+    f_curb = TelemetryFrame(is_race_on=True, speed_ms=45., wheel_on_rumble_strip_fl=1.0, gear=3)
+    m1, m2 = HapticsMapper(), HapticsMapper()
+    h1 = m1.update(f_curb, Settings(macro_gain=1.0), 0.016)
+    h2 = m2.update(f_curb, Settings(macro_gain=2.0), 0.016)
+    assert h1.macro_left > 0.55 and h1.macro_right == 0.0
+    assert h2.macro_left > h1.macro_left * 1.4
+
+    # 正常铺装路面（连续 susp_delta=0.015）应有清晰连续的 macro 与 micro 路感
+    m_road = HapticsMapper()
+    s_road = Settings(macro_gain=1.0, micro_gain=1.0)
+    f_r = TelemetryFrame(is_race_on=True, speed_ms=45., norm_suspension_travel_fl=0.50,
+                         norm_suspension_travel_fr=0.50, gear=4, rpm=6500., max_rpm=8500., accel=255)
+    m_road.update(f_r, s_road, 0.016)
+    for susp in (0.515, 0.500, 0.515):
+        f_r.norm_suspension_travel_fl = susp
+        f_r.norm_suspension_travel_fr = susp
+        h_road = m_road.update(f_r, s_road, 0.016)
+    assert h_road.macro_left > 0.08 and h_road.micro_left > 0.12
+    assert h_road.engine_level > 0.12
+
+    # 左转（accel_x = -11.0）应主要加载右外侧轮胎
+    m_turn = HapticsMapper()
+    f_turn = TelemetryFrame(is_race_on=True, speed_ms=40., accel_x=-11.0,
+                            tire_slip_angle_fr=0.9, tire_slip_angle_fl=0.8, gear=3)
+    h_turn = m_turn.update(f_turn, Settings(micro_gain=1.0), 0.016)
+    assert h_turn.micro_right > h_turn.micro_left * 2.0

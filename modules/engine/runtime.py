@@ -538,14 +538,16 @@ class RuntimeEngine:
                         return
                     elif kind == "micro":
                         pan = step / 10
+                        lvl = min(1.2, 0.58 * self.settings.micro_gain)
                         self.vcm.update_state(HapticState(
-                            micro_left=.24 * (1 - pan), micro_right=.24 * pan,
+                            micro_left=lvl * (1 - pan), micro_right=lvl * pan,
                             micro_freq_left=200., micro_freq_right=200.,
-                            micro_grit_left=.7, micro_grit_right=.7))
+                            micro_grit_left=.85, micro_grit_right=.85))
                         delay = .05
                     elif kind == "macro":
-                        self.vcm.push_impulses([Impulse("impact", .32 if not step else .04,
-                                                       .32 if step else .04, 52., 245.)])
+                        hi = min(1.2, 0.78 * self.settings.macro_gain)
+                        self.vcm.push_impulses([Impulse("impact", hi if not step else .06,
+                                                       hi if step else .06, 54., 220.)])
                         delay = .275
                     else:
                         s = self.settings

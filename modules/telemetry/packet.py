@@ -1,8 +1,8 @@
 """Forza Motorsport (2023) Sled/Dash binary packet parser and 90-column CSV schema.
 
 Note:
-- `WheelOnRumbleStrip*` (offsets 116..128) are IEEE 754 float32 (`<f`) in FM2023,
-  NOT int32 (`<i`).
+- `WheelOnRumbleStrip*` (offsets 116..128) are signed 32-bit integers (`<i`, 0 or 1) in FM2023,
+  NOT float32 (`<f`).
 - `speed_ms` stores raw meters/second (as emitted by UDP and expected by
   `telemetry_analyzer.py`, which multiplies CSV `Speed` by 3.6).
 """
@@ -15,7 +15,7 @@ SLED_PACKET_SIZE = 232
 DASH_PACKET_SIZE = 331
 
 # Precompiled little-endian structs for 60Hz+ zero-allocation parsing.
-_SLED_STRUCT = struct.Struct("<iI51f5i")
+_SLED_STRUCT = struct.Struct("<iI27f4i20f5i")
 _DASH_EXT_STRUCT = struct.Struct("<17fH6B3b4fi")
 assert _SLED_STRUCT.size == SLED_PACKET_SIZE
 assert _SLED_STRUCT.size + _DASH_EXT_STRUCT.size == DASH_PACKET_SIZE
@@ -251,10 +251,10 @@ def parse_sled_packet(p: bytes) -> TelemetryFrame:
         wheel_rotation_speed_fr=v[26],
         wheel_rotation_speed_rl=v[27],
         wheel_rotation_speed_rr=v[28],
-        wheel_on_rumble_strip_fl=v[29],
-        wheel_on_rumble_strip_fr=v[30],
-        wheel_on_rumble_strip_rl=v[31],
-        wheel_on_rumble_strip_rr=v[32],
+        wheel_on_rumble_strip_fl=float(v[29]),
+        wheel_on_rumble_strip_fr=float(v[30]),
+        wheel_on_rumble_strip_rl=float(v[31]),
+        wheel_on_rumble_strip_rr=float(v[32]),
         wheel_in_puddle_fl=v[33],
         wheel_in_puddle_fr=v[34],
         wheel_in_puddle_rl=v[35],
@@ -356,10 +356,10 @@ def pack_dash_packet(frame: TelemetryFrame) -> bytes:
         float(frame.wheel_rotation_speed_fr),
         float(frame.wheel_rotation_speed_rl),
         float(frame.wheel_rotation_speed_rr),
-        float(frame.wheel_on_rumble_strip_fl),
-        float(frame.wheel_on_rumble_strip_fr),
-        float(frame.wheel_on_rumble_strip_rl),
-        float(frame.wheel_on_rumble_strip_rr),
+        int(round(frame.wheel_on_rumble_strip_fl)),
+        int(round(frame.wheel_on_rumble_strip_fr)),
+        int(round(frame.wheel_on_rumble_strip_rl)),
+        int(round(frame.wheel_on_rumble_strip_rr)),
         float(frame.wheel_in_puddle_fl),
         float(frame.wheel_in_puddle_fr),
         float(frame.wheel_in_puddle_rl),
@@ -539,6 +539,14 @@ def _int(row: dict[str, str], key: str) -> int:
         return 0
 
 
+def _rumble_strip(row: dict[str, str], key: str) -> float:
+    val = _flt(row, key)
+    # 兼容早期误按 float32 解包录制的 CSV（int32=1 -> 1.401298e-45）
+    if 0.0 < abs(val) < 1e-40:
+        return 1.0
+    return val
+
+
 def csv_row_to_frame(row: dict[str, str]) -> TelemetryFrame:
     """Parse a 90-column Forza telemetry CSV DictReader row into a TelemetryFrame."""
     return TelemetryFrame(
@@ -618,10 +626,10 @@ def csv_row_to_frame(row: dict[str, str]) -> TelemetryFrame:
         wheel_rotation_speed_fr=_flt(row, "WheelRotationSpeedFrontRight"),
         wheel_rotation_speed_rl=_flt(row, "WheelRotationSpeedRearLeft"),
         wheel_rotation_speed_rr=_flt(row, "WheelRotationSpeedRearRight"),
-        wheel_on_rumble_strip_fl=_flt(row, "WheelOnRumbleStripFrontLeft"),
-        wheel_on_rumble_strip_fr=_flt(row, "WheelOnRumbleStripFrontRight"),
-        wheel_on_rumble_strip_rl=_flt(row, "WheelOnRumbleStripRearLeft"),
-        wheel_on_rumble_strip_rr=_flt(row, "WheelOnRumbleStripRearRight"),
+        wheel_on_rumble_strip_fl=_rumble_strip(row, "WheelOnRumbleStripFrontLeft"),
+        wheel_on_rumble_strip_fr=_rumble_strip(row, "WheelOnRumbleStripFrontRight"),
+        wheel_on_rumble_strip_rl=_rumble_strip(row, "WheelOnRumbleStripRearLeft"),
+        wheel_on_rumble_strip_rr=_rumble_strip(row, "WheelOnRumbleStripRearRight"),
         wheel_in_puddle_fl=_flt(row, "WheelInPuddleDepthFrontLeft"),
         wheel_in_puddle_fr=_flt(row, "WheelInPuddleDepthFrontRight"),
         wheel_in_puddle_rl=_flt(row, "WheelInPuddleDepthRearLeft"),

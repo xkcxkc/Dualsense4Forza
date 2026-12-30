@@ -22,7 +22,8 @@ class VCMAudioSynth:
         self._voices = []
         self._speaker_voices = []
         self._rng = np.random.default_rng(12345)
-        self._noise = np.zeros(2)
+        self._lp_hi = np.zeros(2)
+        self._lp_lo = np.zeros(2)
         self._reset_left = 0
         self._duck_left = 0
         self._duck_recover = max(1, round(0.020 * self.sample_rate))
@@ -33,28 +34,48 @@ class VCMAudioSynth:
     def _prepare(self, frames):
         self._samples = np.arange(frames, dtype=float)
         self._fade = np.minimum((self._samples + 1) / self._ramp, 1.)
-        # 对随机序列做一阶低通。用累加和计算递推解，避免逐样本解释执行。
-        self._pole = np.exp(-2 * np.pi * 18 / self.sample_rate)
-        self._powers = self._pole ** (self._samples[:1024] + 1)
+        # 宽带触感纹理（115–290 Hz）：两个一阶低通相减形成开放颗粒带通，分段累加避免浮点溢出。
+        self._pole_hi = float(np.exp(-2.0 * np.pi * 290.0 / self.sample_rate))
+        self._pole_lo = float(np.exp(-2.0 * np.pi * 115.0 / self.sample_rate))
+        self._tex_chunk = max(16, min(256, int(3.0 / max(1e-6, -np.log(self._pole_hi)))))
+        idx = np.arange(1, self._tex_chunk + 1, dtype=float)[:, None]
+        self._pow_hi = self._pole_hi ** idx
+        self._pow_lo = self._pole_lo ** idx
+        p_hi, p_lo = self._pole_hi, self._pole_lo
+        bp_var = (
+            (1.0 - p_hi) / (1.0 + p_hi)
+            + (1.0 - p_lo) / (1.0 + p_lo)
+            - 2.0 * (1.0 - p_hi) * (1.0 - p_lo) / (1.0 - p_hi * p_lo)
+        )
+        self._bp_norm = 1.0 / np.sqrt(max(bp_var, 1e-12))
+
+    def _one_pole_lp(self, src, pole, powers, state):
+        out = np.empty_like(src)
+        gain = 1.0 - pole
+        for start in range(0, len(src), self._tex_chunk):
+            n = min(self._tex_chunk, len(src) - start)
+            pw = powers[:n]
+            part = out[start:start + n]
+            np.multiply(src[start:start + n], gain / pw, out=part)
+            np.cumsum(part, axis=0, out=part)
+            part += state
+            part *= pw
+            state[:] = part[-1]
+        return out
 
     def _texture(self, frames):
         noise = self._rng.standard_normal((frames, 2))
-        for start in range(0, frames, 1024):
-            part = noise[start:start + 1024]
-            powers = self._powers[:len(part), None]
-            part *= np.sqrt(1 - self._pole ** 2) / powers
-            np.cumsum(part, axis=0, out=part)
-            part += self._noise
-            part *= powers
-            self._noise[:] = part[-1]
-        return np.tanh(noise)
+        hi = self._one_pole_lp(noise, self._pole_hi, self._pow_hi, self._lp_hi)
+        lo = self._one_pole_lp(noise, self._pole_lo, self._pow_lo, self._lp_lo)
+        return np.tanh((hi - lo) * (self._bp_norm * 0.65))
 
     def reset(self):
         """下一次渲染先淡出旧信号，再清空相位。"""
         if not np.any(self._gain[:5]) and not self._voices and not self._speaker_voices:
             self._phase.fill(0)
             self._gain.fill(0)
-            self._noise.fill(0)
+            self._lp_hi.fill(0)
+            self._lp_lo.fill(0)
             self._reset_left = 0
         elif not self._reset_left:
             self._reset_left = self._ramp
@@ -95,14 +116,19 @@ class VCMAudioSynth:
                 voices = self._pending_speaker if self._reset_left else self._speaker_voices
                 voices.append(wave[:, None] * np.array([event.left, event.right]))
             elif kind in ("impact", "shift_thump"):
-                duration = .040 if kind == "shift_thump" else max(.001, min(5., event.duration_ms / 1000))
+                if kind == "shift_thump":
+                    duration = max(0.055, min(0.12, event.duration_ms / 1000.0))
+                else:
+                    duration = max(0.005, min(5.0, event.duration_ms / 1000.0))
                 t = np.arange(round(duration * self.sample_rate)) / self.sample_rate
                 w = 2 * np.pi * t
                 if kind == "impact":
-                    wave = np.sin(w * np.clip(event.freq_hz, 40, 65))
+                    f0 = np.clip(event.freq_hz, 42.0, 72.0)
+                    wave = np.sin(w * f0) + 0.32 * np.sin(w * f0 * 2.0) + 0.14 * np.sin(w * f0 * 3.1)
+                    wave *= np.exp(-2.6 * t / duration)
                 else:
-                    wave = np.sin(w * 58) + .35 * np.sin(w * 110)
-                wave *= np.exp(-5 * t / duration)
+                    wave = np.sin(w * 58.0) + 0.45 * np.sin(w * 116.0) + 0.22 * np.sin(w * 185.0)
+                    wave *= np.exp(-2.4 * t / duration)
                 wave *= np.sin(.5 * np.pi * np.minimum(t / .002, 1)) ** 2
                 wave *= np.minimum((t[-1] - t) / .003, 1)
                 voices = self._pending if self._reset_left else self._voices
@@ -137,9 +163,20 @@ class VCMAudioSynth:
         phase = self._phase + x * step
         self._phase[:] = (self._phase + frames * step) % (2 * np.pi)
         wave = np.sin(phase)
-        sig = (wave[:, :2] + .065 * np.sin(2 * phase[:, :2])) * gain[:, :2]
-        sig += wave[:, 2:4] * gain[:, 2:4] * (1 + .45 * gain[:, 5:] * self._texture(frames))
-        sig += wave[:, 4:] * gain[:, 4:5]
+        sig = (
+            wave[:, :2]
+            + 0.26 * np.sin(2.0 * phase[:, :2])
+            + 0.13 * np.sin(3.0 * phase[:, :2])
+        ) * gain[:, :2]
+        micro_carrier = wave[:, 2:4] + 0.16 * np.sin(2.0 * phase[:, 2:4])
+        tex = self._texture(frames)
+        sig += gain[:, 2:4] * (micro_carrier * (1.0 + 0.25 * gain[:, 5:] * tex) + 0.36 * gain[:, 5:] * tex)
+        eng_wave = (
+            0.72 * wave[:, 4:]
+            + 0.38 * np.sin(2.0 * phase[:, 4:])
+            + 0.18 * np.sin(3.0 * phase[:, 4:])
+        )
+        sig += eng_wave * gain[:, 4:5]
         if self._duck_left > 0:
             rem = self._duck_left - x[:, 0]
             duck = np.where(
@@ -172,8 +209,13 @@ class VCMAudioSynth:
                 self._speaker_voices, self._pending_speaker = self._pending_speaker, []
                 self._phase.fill(0)
                 self._gain.fill(0)
-                self._noise.fill(0)
-        np.tanh(sig, out=sig)
+                self._lp_hi.fill(0)
+                self._lp_lo.fill(0)
+        # 0.80 以下保持线性通透，0.80 以上平滑软限幅严格约束在 [-1, 1]
+        abs_sig = np.abs(sig)
+        over = abs_sig > 0.80
+        if np.any(over):
+            sig[over] = np.sign(sig[over]) * (0.80 + 0.20 * np.tanh((abs_sig[over] - 0.80) / 0.20))
         np.clip(spk, -0.95, 0.95, out=spk)
         out[:, :2] = np.nan_to_num(spk, copy=False)
         out[:, 2:] = np.nan_to_num(sig, copy=False)

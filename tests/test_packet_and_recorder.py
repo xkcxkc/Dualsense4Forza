@@ -51,9 +51,9 @@ def test_dash_packet_round_trip():
         is_race_on=True,
         timestamp_ms=42,
         wheel_on_rumble_strip_fl=1.0,
-        wheel_on_rumble_strip_fr=0.5,
-        wheel_on_rumble_strip_rl=0.25,
-        wheel_on_rumble_strip_rr=0.75,
+        wheel_on_rumble_strip_fr=0.0,
+        wheel_on_rumble_strip_rl=1.0,
+        wheel_on_rumble_strip_rr=0.0,
         speed_ms=25.0,
         steer=-87,
         lap_number=513,
@@ -61,8 +61,7 @@ def test_dash_packet_round_trip():
     )
     data = pack_dash_packet(frame)
     assert len(data) == 331
-    assert struct.unpack_from("<4f", data, 116) == (1.0, 0.5, 0.25, 0.75)
-    assert struct.unpack_from("<i", data, 116) == (1065353216,)
+    assert struct.unpack_from("<4i", data, 116) == (1, 0, 1, 0)
     assert struct.unpack_from("<f", data, 244) == (25.0,)
     assert struct.unpack_from("<H", data, 300) == (513,)
     assert struct.unpack_from("<b", data, 308) == (-87,)
@@ -71,6 +70,31 @@ def test_dash_packet_round_trip():
     assert parsed == frame
     assert isinstance(parsed.wheel_on_rumble_strip_fl, float)
     assert parsed.speed_kmh == pytest.approx(90.0)
+
+
+def test_rumble_strip_int32_and_legacy_csv_compat():
+    buf = bytearray(pack_dash_packet(TelemetryFrame(is_race_on=True)))
+    struct.pack_into("<4i", buf, 116, 1, 0, 1, 0)
+    parsed = parse_dash_packet(bytes(buf))
+    assert (
+        parsed.wheel_on_rumble_strip_fl,
+        parsed.wheel_on_rumble_strip_fr,
+        parsed.wheel_on_rumble_strip_rl,
+        parsed.wheel_on_rumble_strip_rr,
+    ) == (1.0, 0.0, 1.0, 0.0)
+    legacy = csv_row_to_frame({
+        "IsRaceOn": "1",
+        "WheelOnRumbleStripFrontLeft": "1.401298464324817e-45",
+        "WheelOnRumbleStripFrontRight": "0.0",
+        "WheelOnRumbleStripRearLeft": "1.0",
+        "WheelOnRumbleStripRearRight": "0",
+    })
+    assert (
+        legacy.wheel_on_rumble_strip_fl,
+        legacy.wheel_on_rumble_strip_fr,
+        legacy.wheel_on_rumble_strip_rl,
+        legacy.wheel_on_rumble_strip_rr,
+    ) == (1.0, 0.0, 1.0, 0.0)
 
 
 @pytest.mark.parametrize(
