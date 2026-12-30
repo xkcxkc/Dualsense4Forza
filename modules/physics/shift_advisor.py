@@ -108,21 +108,24 @@ class _Profile:
             if slip < 0.25 and f.speed_ms > 8:
                 _record(self.ratios, f.gear, f.rpm / f.speed_ms)
                 changed = True
-            if f.accel > 200 and f.power > 0 and f.brake < 10:
+            if f.accel >= 245 and f.power > 500 and f.brake < 10 and slip < 0.25:
                 if f.rpm > self.observed:
                     self.observed = f.rpm
                     changed = True
-                if f.accel >= 245 and 500 < f.power < math.inf and slip < 0.35:
-                    _record(self.bins, round(f.rpm / 100) * 100, f.power / 1000)
-                    self.samples += 1
-                    changed = True
+            if f.accel >= 245 and 500 < f.power < math.inf and f.brake < 10 and slip < 0.35:
+                _record(self.bins, round(f.rpm / 100) * 100, f.power / 1000)
+                self.samples += 1
+                changed = True
         return changed
 
     def ceiling(self):
-        if self.samples >= 60 and self.observed >= self.reported * 0.8 and len(self.bins) >= 8:
-            limit = self.reported * 0.985 if self.reported else math.inf
-            return min(self.observed * 0.992, limit)
-        return self.reported * 0.95
+        xs = sorted(k for k, v in self.bins.items() if len(v) >= 3)
+        if self.samples >= 60 and len(xs) >= 8:
+            # 用稳定全油门功率分箱最高转速抑制单帧超转毛刺污染。
+            true_redline = min(xs[-1] + 50.0, self.observed if self.observed > 0 else math.inf)
+            limit = self.reported * 0.975 if self.reported else math.inf
+            return min(true_redline * 0.975, limit)
+        return self.reported * 0.93
 
     def snapshot(self, ordinal, pi):
         xs = sorted(k for k, v in self.bins.items() if len(v) >= 3)
@@ -242,7 +245,7 @@ class ShiftAdvisor:
             self._rate = 0.0
             self._latched = False
         elif dt_s > 0:
-            rate = max(0.0, min(12000.0, (f.rpm - previous_rpm) / dt_s))
+            rate = max(0.0, min(6000.0, (f.rpm - previous_rpm) / dt_s))
             self._rate += (rate - self._rate) * (1 - math.exp(-dt_s / 0.06))
         self._last = key, f.gear, f.rpm
         if not 1 <= f.gear < p.top:
@@ -256,8 +259,11 @@ class ShiftAdvisor:
             self._latched = False
             self._rate = 0.0
         lead = f.rpm + self._rate * s.shift_lead_ms / 1000
+        min_rpm_ok = f.rpm >= optimal * 0.88 and (
+            snap.peak_power_rpm <= 0 or f.rpm >= snap.peak_power_rpm * 0.90
+        )
         if (s.enable_shift_cue and not self._latched and f.accel >= 200 and not f.clutch
-                and f.gear >= s.shift_min_gear and 0 < optimal <= lead):
+                and f.gear >= s.shift_min_gear and min_rpm_ok and 0 < optimal <= lead):
             self._latched = True
             return ShiftCueEvent(True, f.gear, f.rpm, optimal, p.ceiling(), snap.learned_confidence, lead)
         return None

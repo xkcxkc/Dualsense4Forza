@@ -66,12 +66,24 @@ def test_spectrum(layer, lo, hi):
 def test_shift_cue():
     synth = VCMAudioSynth()
     synth.push_impulses([impulse("shift_cue")])
-    buf = np.concatenate([synth.render_block(480, state()) for _ in range(12)])
+    buf = np.concatenate([synth.render_block(480, state()) for _ in range(17)])
     assert not np.any(buf[:, :2])
-    energy = np.sum(buf[:, 2].reshape(120, 48) ** 2, axis=1)
-    assert energy[:38].max() > 5
-    assert energy[66:114].max() > 5
-    assert not np.any(energy[38:66]) and not np.any(energy[114:])
+    energy = np.sum(buf[:, 2].reshape(170, 48) ** 2, axis=1)
+    assert energy[:45].max() > 5
+    assert energy[100:155].max() > 5
+    assert not np.any(energy[45:100]) and not np.any(energy[155:])
+
+    # 验证压低背景震动：持续 0.8 强度的 macro 在 55ms 静音空档内应衰减 >85%。
+    base = VCMAudioSynth()
+    bg_wave = np.concatenate([base.render_block(480, state(macro_left=0.8))[:, 2] for _ in range(17)])
+    bg_gap_energy = np.sum(bg_wave.reshape(170, 48)[50:95] ** 2)
+
+    ducked = VCMAudioSynth()
+    ducked.render_block(480, state(macro_left=0.8))
+    ducked.push_impulses([impulse("shift_cue")])
+    d_wave = np.concatenate([ducked.render_block(480, state(macro_left=0.8))[:, 2] for _ in range(17)])
+    d_gap_energy = np.sum(d_wave.reshape(170, 48)[50:95] ** 2)
+    assert d_gap_energy < bg_gap_energy * 0.15
 
 
 def test_speaker_beep_front_channels_only():

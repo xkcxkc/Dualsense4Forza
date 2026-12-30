@@ -524,7 +524,8 @@ class RuntimeEngine:
 
     def _desk_test(self, kind, cancel):
         try:
-            for step in range(11 if kind == "micro" else 2):
+            steps = 11 if kind == "micro" else 4 if kind == "shift_cue" else 2
+            for step in range(steps):
                 with self._lock:
                     if cancel.is_set():
                         return
@@ -548,26 +549,33 @@ class RuntimeEngine:
                         delay = .275
                     else:
                         s = self.settings
+                        off = adaptive_trigger.off()
+                        tap_amp = min(8, max(5, round(7 * s.throttle_shift_gain)))
                         if step == 0:
                             impulses = []
                             if s.shift_cue_gain > 0 and s.throttle_shift_gain > 0:
-                                amp = min(1.0, max(0.65, s.shift_cue_gain * s.throttle_shift_gain))
-                                impulses.append(Impulse("shift_cue", amp, amp, 125.0, 114.0))
+                                amp = min(1.0, max(0.85, s.shift_cue_gain * s.throttle_shift_gain))
+                                impulses.append(Impulse("shift_cue", amp, amp, 62.0, 155.0))
                             if s.enable_shift_speaker_beep and s.shift_speaker_volume > 0.01:
                                 vol = min(1.0, max(0.0, s.shift_speaker_volume))
                                 impulses.append(Impulse("speaker_beep", vol, vol, 1568.0, 86.0))
                             if impulses:
                                 self.vcm.push_impulses(impulses)
                             if s.r2_shift_tap and s.throttle_shift_gain > 0.01:
-                                off = adaptive_trigger.off()
-                                tap_amp = min(3, max(2, round(3 * s.throttle_shift_gain)))
-                                self.hid.set_triggers(off, adaptive_trigger.vibrate_zones(tap_amp, 34, 0, 0))
-                            delay = 0.085
+                                self.hid.set_triggers(off, adaptive_trigger.rigid_zones([tap_amp] * 10))
+                            delay = 0.055
+                        elif step == 1:
+                            if s.r2_shift_tap:
+                                self.hid.set_triggers(off, off)
+                            delay = 0.045
+                        elif step == 2:
+                            if s.r2_shift_tap and s.throttle_shift_gain > 0.01:
+                                self.hid.set_triggers(off, adaptive_trigger.rigid_zones([tap_amp] * 10))
+                            delay = 0.065
                         else:
                             if s.r2_shift_tap:
-                                off = adaptive_trigger.off()
                                 self.hid.set_triggers(off, off)
-                            delay = 0.10
+                            delay = 0.060
                 if cancel.wait(delay):
                     return
         except Exception as exc:

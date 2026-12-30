@@ -24,6 +24,8 @@ class VCMAudioSynth:
         self._rng = np.random.default_rng(12345)
         self._noise = np.zeros(2)
         self._reset_left = 0
+        self._duck_left = 0
+        self._duck_recover = max(1, round(0.020 * self.sample_rate))
         self._pending = []
         self._pending_speaker = []
         self._prepare(BLOCK_SIZE)
@@ -58,6 +60,7 @@ class VCMAudioSynth:
             self._reset_left = self._ramp
         self._pending.clear()
         self._pending_speaker.clear()
+        self._duck_left = 0
 
     def _tone(self, freq_hz: float, duration_s: float, harmonic: float = 0.0) -> np.ndarray:
         n = max(1, round(duration_s * self.sample_rate))
@@ -74,11 +77,13 @@ class VCMAudioSynth:
         for event in impulses:
             kind = event.kind
             if kind == "shift_cue":
-                # DualSense 音圈共振区 125Hz 双敲（38ms ON -> 28ms 间隔 -> 48ms ON）
-                p1 = self._tone(125.0, 0.038, harmonic=0.35)
-                gap = np.zeros(round(0.028 * self.sample_rate))
-                p2 = self._tone(125.0, 0.048, harmonic=0.35)
+                # 压低背景震动后打出非对称双敲："咚(62Hz,45ms) — 静(55ms) — 嗒(112Hz,55ms)"
+                p1 = self._tone(62.0, 0.045, harmonic=0.25)
+                gap = np.zeros(round(0.055 * self.sample_rate))
+                p2 = self._tone(112.0, 0.055, harmonic=0.30)
                 wave = np.concatenate((p1, gap, p2))
+                if not self._reset_left:
+                    self._duck_left = max(self._duck_left, round(0.175 * self.sample_rate))
                 voices = self._pending if self._reset_left else self._voices
                 voices.append(wave[:, None] * np.array([event.left, event.right]))
             elif kind == "speaker_beep":
@@ -135,6 +140,15 @@ class VCMAudioSynth:
         sig = (wave[:, :2] + .065 * np.sin(2 * phase[:, :2])) * gain[:, :2]
         sig += wave[:, 2:4] * gain[:, 2:4] * (1 + .45 * gain[:, 5:] * self._texture(frames))
         sig += wave[:, 4:] * gain[:, 4:5]
+        if self._duck_left > 0:
+            rem = self._duck_left - x[:, 0]
+            duck = np.where(
+                rem <= 0,
+                1.0,
+                np.where(rem > self._duck_recover, 0.08, 1.0 - 0.92 * (rem / self._duck_recover)),
+            )
+            sig *= duck[:, None]
+            self._duck_left = max(0, self._duck_left - frames)
         remaining = []
         for voice in self._voices:
             sig[:len(voice)] += voice[:frames]

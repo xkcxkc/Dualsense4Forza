@@ -38,7 +38,7 @@ class TriggerMapper:
 
     def reset(self):
         self._stage = 0
-        self._tap_until = float("-inf")
+        self._tap_start = float("-inf")
 
     def _brake(self, f: TelemetryFrame, s: Settings) -> tuple[Frame, str, float]:
         if s.l2_mode == "pure_vcm":
@@ -76,12 +76,16 @@ class TriggerMapper:
     def _throttle(self, f: TelemetryFrame, s: Settings, now: float,
                   cue: ShiftCueEvent | None) -> tuple[Frame, str, float]:
         if not s.r2_shift_tap:
-            self._tap_until = float("-inf")
+            self._tap_start = float("-inf")
         elif cue and cue.triggered:
-            self._tap_until = now + 0.085
-        if now < self._tap_until and s.throttle_shift_gain > 0.01:
-            amp = min(3, max(2, round(3 * s.throttle_shift_gain)))
-            return _zones(amp, 34), "SHIFT_TAP", amp / 8
+            self._tap_start = now
+        elapsed = now - self._tap_start
+        if 0.0 <= elapsed < 0.165 and s.throttle_shift_gain > 0.01:
+            if elapsed < 0.055 or elapsed >= 0.100:
+                # 机械阻尼反推双击，全油门压到底也能清晰顶到食指，且绝不碰左刹车。
+                strength = min(8, max(5, round(7 * s.throttle_shift_gain)))
+                return _zones(strength, 0, 0), "SHIFT_KICK", strength / 8
+            return _OFF, "SHIFT_GAP", 0.0
 
         if s.enable_r2_traction and f.speed_kmh >= 15 and f.accel >= 20 and s.r2_max_amp >= 1:
             sr = _driven_slip(f) if f.accel >= 30 else 0.0

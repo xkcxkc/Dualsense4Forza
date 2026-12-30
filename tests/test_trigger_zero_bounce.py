@@ -90,12 +90,13 @@ def test_traction_and_tap():
     f.drive_train = 2
     assert mapper.update(f, s).r2_label == "WHEELSPIN"
     cue = ShiftCueEvent(True, 2, 7000, 7200, 7500, 1, 7300)
-    tap = mapper.update(f, s, 1, cue)
-    assert tap.r2_label == "SHIFT_TAP"
-    assert tap.r2_frame[1][8] == 34
-    assert tap.r2_intensity >= 2 / 8
-    assert mapper.update(f, s, 1.084).r2_frame[1][8] == 34
-    assert mapper.update(f, s, 1.086).r2_label == "WHEELSPIN"
+    k1 = mapper.update(f, s, 1.0, cue)
+    assert k1.r2_label == "SHIFT_KICK" and k1.r2_frame[0] == 0x21 and k1.r2_intensity >= 5 / 8
+    gap = mapper.update(f, s, 1.07)
+    assert gap.r2_label == "SHIFT_GAP" and gap.r2_frame == OFF
+    k2 = mapper.update(f, s, 1.12)
+    assert k2.r2_label == "SHIFT_KICK" and k2.r2_frame[0] == 0x21 and k2.r2_intensity >= 5 / 8
+    assert mapper.update(f, s, 1.17).r2_label == "WHEELSPIN"
 
 
 def test_stereo_and_reset():

@@ -52,10 +52,10 @@
       "vcm_tire_scrub_gain": 1.0,
       "vcm_engine_gain": 0.08,
       "enable_shift_cue": true,
-      "shift_lead_ms": 180.0,
+      "shift_lead_ms": 200.0,
       "shift_cue_gain": 1.0,
       "shift_min_gear": 1,
-      "enable_shift_speaker_beep": true,
+      "enable_shift_speaker_beep": false,
       "shift_speaker_volume": 0.4
     }
   }

@@ -145,8 +145,8 @@ class HapticsMapper:
         out.engine_freq = 55 + 60 * rpm
         if shift_cue and shift_cue.triggered:
             if s.shift_cue_gain > 0 and s.throttle_shift_gain > 0:
-                amp = _unit(max(0.65, s.shift_cue_gain * s.throttle_shift_gain))
-                out.impulses.append(Impulse("shift_cue", amp, amp, 125.0, 114.0))
+                amp = _unit(max(0.85, s.shift_cue_gain * s.throttle_shift_gain))
+                out.impulses.append(Impulse("shift_cue", amp, amp, 62.0, 155.0))
             if s.enable_shift_speaker_beep and s.shift_speaker_volume > 0.01:
                 vol = _unit(s.shift_speaker_volume)
                 out.impulses.append(Impulse("speaker_beep", vol, vol, 1568.0, 86.0))

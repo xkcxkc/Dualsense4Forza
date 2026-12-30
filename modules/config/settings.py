@@ -32,7 +32,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.08,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
-        "enable_shift_speaker_beep": True,
+        "enable_shift_speaker_beep": False,
         "shift_speaker_volume": 0.40,
     },
     "pure_vcm_zero_bounce": {
@@ -60,7 +60,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.08,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
-        "enable_shift_speaker_beep": True,
+        "enable_shift_speaker_beep": False,
         "shift_speaker_volume": 0.40,
     },
     "immersion": {
@@ -88,7 +88,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.22,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.1,
-        "enable_shift_speaker_beep": True,
+        "enable_shift_speaker_beep": False,
         "shift_speaker_volume": 0.45,
     },
     "abs_on_comfort": {
@@ -116,7 +116,7 @@ PRESETS: dict[str, dict[str, object]] = {
         "vcm_engine_gain": 0.10,
         "enable_shift_cue": True,
         "shift_cue_gain": 1.0,
-        "enable_shift_speaker_beep": True,
+        "enable_shift_speaker_beep": False,
         "shift_speaker_volume": 0.40,
     },
 }
@@ -200,10 +200,10 @@ class Settings:
 
     # Optimal shift advisor
     enable_shift_cue: bool = True
-    shift_lead_ms: float = 180.0
+    shift_lead_ms: float = 200.0
     shift_cue_gain: float = 1.0
     shift_min_gear: int = 1
-    enable_shift_speaker_beep: bool = True
+    enable_shift_speaker_beep: bool = False
     shift_speaker_volume: float = 0.40
 
     # Network & telemetry recorder
