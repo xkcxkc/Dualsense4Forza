@@ -32,7 +32,7 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/HamzaYslmn/Forza-Motorsport-DualSense-Python"
+Homepage = "https://github.com/xkcxkc/Dualsense4Forza"
 
 [build-system]
 requires = ["hatchling"]
