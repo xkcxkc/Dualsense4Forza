@@ -1,0 +1,263 @@
+"""四声道 VCM 合成与可选的 WASAPI 输出。"""
+
+import threading
+from collections import deque
+
+import numpy as np
+
+SAMPLE_RATE = 48000
+CHANNELS = 4
+BLOCK_SIZE = 480
+
+
+class VCMAudioSynth:
+    """仅由渲染线程操作。频率、增益和噪声滤波状态跨块保留。"""
+
+    def __init__(self, sample_rate: int = SAMPLE_RATE):
+        self.sample_rate = sample_rate
+        self._ramp = max(1, round(sample_rate * .008))
+        self._phase = np.zeros(5)
+        self._gain = np.zeros(7)
+        self._voices = []
+        self._rng = np.random.default_rng(12345)
+        self._noise = np.zeros(2)
+        self._reset_left = 0
+        self._pending = []
+        self._prepare(BLOCK_SIZE)
+
+    def _prepare(self, frames):
+        self._samples = np.arange(frames, dtype=float)
+        self._fade = np.minimum((self._samples + 1) / self._ramp, 1.)
+        # 对随机序列做一阶低通。用累加和计算递推解，避免逐样本解释执行。
+        self._pole = np.exp(-2 * np.pi * 18 / self.sample_rate)
+        self._powers = self._pole ** (self._samples[:1024] + 1)
+
+    def _texture(self, frames):
+        noise = self._rng.standard_normal((frames, 2))
+        for start in range(0, frames, 1024):
+            part = noise[start:start + 1024]
+            powers = self._powers[:len(part), None]
+            part *= np.sqrt(1 - self._pole ** 2) / powers
+            np.cumsum(part, axis=0, out=part)
+            part += self._noise
+            part *= powers
+            self._noise[:] = part[-1]
+        return np.tanh(noise)
+
+    def reset(self):
+        """下一次渲染先淡出旧信号，再清空相位。"""
+        if not np.any(self._gain[:5]) and not self._voices:
+            self._phase.fill(0)
+            self._gain.fill(0)
+            self._noise.fill(0)
+            self._reset_left = 0
+        elif not self._reset_left:
+            self._reset_left = self._ramp
+        self._pending.clear()
+
+    def push_impulses(self, impulses):
+        for event in impulses:
+            kind = event.kind
+            if kind == "shift_cue":
+                n = round(.020 * self.sample_rate)
+                pulse = np.hanning(n) * np.sin(2 * np.pi * 215 * np.arange(n) / self.sample_rate)
+                wave = np.concatenate((pulse, np.zeros(round(.025 * self.sample_rate)), pulse))
+            elif kind in ("impact", "shift_thump"):
+                duration = .040 if kind == "shift_thump" else max(.001, min(5., event.duration_ms / 1000))
+                t = np.arange(round(duration * self.sample_rate)) / self.sample_rate
+                w = 2 * np.pi * t
+                if kind == "impact":
+                    wave = np.sin(w * np.clip(event.freq_hz, 40, 65))
+                else:
+                    wave = np.sin(w * 58) + .35 * np.sin(w * 110)
+                wave *= np.exp(-5 * t / duration)
+                wave *= np.sin(.5 * np.pi * np.minimum(t / .002, 1)) ** 2
+                wave *= np.minimum((t[-1] - t) / .003, 1)
+            else:
+                continue
+            voices = self._pending if self._reset_left else self._voices
+            voices.append(wave[:, None] * np.array([event.left, event.right]))
+
+    def render_block(self, frames: int, state) -> np.ndarray:
+        out = np.zeros((frames, CHANNELS), dtype=np.float32)
+        if not frames:
+            return out
+        if frames > len(self._samples):
+            self._prepare(frames)
+        x = self._samples[:frames, None]
+        fade = self._fade[:frames, None]
+        if state is None or self._reset_left:
+            target = np.zeros(7)
+            freq = getattr(self, "_freq", np.array([55., 55., 215., 215., 80.]))
+        else:
+            target = np.array([state.macro_left, state.macro_right, state.micro_left,
+                               state.micro_right, state.engine_level, state.micro_grit_left,
+                               state.micro_grit_right], dtype=float)
+            freq = np.array([state.macro_freq_left, state.macro_freq_right,
+                             state.micro_freq_left, state.micro_freq_right, state.engine_freq])
+            freq = np.clip(np.nan_to_num(freq), [38, 38, 135, 135, 45], [82, 82, 300, 300, 130])
+            self._freq = freq
+            np.nan_to_num(target, copy=False, posinf=0, neginf=0)
+            target[5:] = np.clip(target[5:], 0, 1)
+        gain = self._gain + fade * (target - self._gain)
+        self._gain[:] = gain[-1]
+        step = freq * (2 * np.pi / self.sample_rate)
+        phase = self._phase + x * step
+        self._phase[:] = (self._phase + frames * step) % (2 * np.pi)
+        wave = np.sin(phase)
+        sig = (wave[:, :2] + .065 * np.sin(2 * phase[:, :2])) * gain[:, :2]
+        sig += wave[:, 2:4] * gain[:, 2:4] * (1 + .45 * gain[:, 5:] * self._texture(frames))
+        sig += wave[:, 4:] * gain[:, 4:5]
+        remaining = []
+        for voice in self._voices:
+            sig[:len(voice)] += voice[:frames]
+            if len(voice) > frames:
+                remaining.append(voice[frames:])
+        self._voices = remaining
+        if self._reset_left:
+            sig *= np.maximum(self._reset_left - x - 1, 0) / self._ramp
+            self._reset_left = max(0, self._reset_left - frames)
+            if not self._reset_left:
+                self._voices, self._pending = self._pending, []
+                self._phase.fill(0)
+                self._gain.fill(0)
+                self._noise.fill(0)
+        np.tanh(sig, out=sig)
+        out[:, 2:] = np.nan_to_num(sig, copy=False)
+        return out
+
+
+def list_audio_devices() -> list[dict]:
+    try:
+        import sounddevice as sd
+        hosts = sd.query_hostapis()
+        devices = sd.query_devices()
+    except (ImportError, OSError):
+        return []
+    except (RuntimeError, getattr(sd, "PortAudioError", OSError)):
+        return []
+    result = []
+    for i, device in enumerate(devices):
+        channels = device["max_output_channels"]
+        if channels < CHANNELS or "wasapi" not in hosts[device["hostapi"]]["name"].lower():
+            continue
+        name = device["name"]
+        result.append(dict(index=i, name=name, channels=channels,
+                           samplerate=device["default_samplerate"],
+                           is_dualsense=any(s in name.lower() for s in ("dualsense", "wireless controller"))))
+    return result
+
+
+def find_dualsense_audio_device(preferred_name: str = "") -> tuple[int | None, str]:
+    devices = list_audio_devices()
+    key = preferred_name.strip().casefold()
+    if key:
+        for device in devices:
+            if key in device["name"].casefold():
+                return device["index"], device["name"]
+    for device in devices:
+        if device["is_dualsense"]:
+            return device["index"], device["name"]
+    return None, ""
+
+
+class VCMAudioOutput:
+    def __init__(self, device_name: str = "", sample_rate: int = SAMPLE_RATE):
+        self._name = device_name
+        self._rate = sample_rate
+        self._stream = None
+        self._mode = "stopped"
+        self._label = ""
+        self._lock = threading.Lock()
+        self._state = None
+        self._events = deque()
+        self._silence = False
+
+    @property
+    def running(self):
+        return self._stream is not None and self._stream.active
+
+    @property
+    def mode(self):
+        return self._mode if self.running else "stopped"
+
+    @property
+    def device_label(self):
+        return self._label
+
+    def update_state(self, state):
+        with self._lock:
+            self._state = state
+            self._events.extend(state.impulses)
+
+    def push_impulses(self, impulses):
+        with self._lock:
+            self._events.extend(impulses)
+
+    def silence(self):
+        with self._lock:
+            self._state = None
+            self._events.clear()
+            self._silence = True
+
+    def _callback(self, outdata, frames, time_info, status):
+        with self._lock:
+            state, events, silence = self._state, self._events, self._silence
+            self._events = deque()
+            self._silence = False
+        if silence:
+            self._synth.reset()
+        if events:
+            self._synth.push_impulses(events)
+        buf = self._synth.render_block(frames, state)
+        if self._mode == "exclusive":
+            buf *= 32000
+        outdata[:] = buf
+
+    def start(self) -> bool:
+        if self.running:
+            return True
+        if self._stream is not None:
+            self.stop()
+        index, label = find_dualsense_audio_device(self._name)
+        if index is None:
+            return False
+        import sounddevice as sd
+        for mode, dtype in (("exclusive", "int16"), ("shared", "float32")):
+            stream = None
+            try:
+                rate = int(sd.query_devices(index)["default_samplerate"] or self._rate)
+                settings = dict(device=index, samplerate=rate, channels=CHANNELS, dtype=dtype,
+                                extra_settings=sd.WasapiSettings(exclusive=mode == "exclusive"))
+                sd.check_output_settings(**settings)
+                self._synth = VCMAudioSynth(rate)
+                self._mode = mode
+                stream = sd.OutputStream(**settings, blocksize=round(rate * .01), callback=self._callback)
+                stream.start()
+            except (RuntimeError, OSError, ValueError, TypeError, getattr(sd, "PortAudioError", OSError)):
+                if stream is not None:
+                    stream.close()
+                self._mode = "stopped"
+                continue
+            self._stream = stream
+            self._label = label
+            return True
+        return False
+
+    def stop(self):
+        stream, self._stream = self._stream, None
+        self.silence()
+        if stream is not None:
+            try:
+                stream.stop()
+            finally:
+                stream.close()
+        self._mode = "stopped"
+        self._label = ""
+
+    def set_device_name(self, name: str):
+        if self._name != name:
+            self._name = name
+            if self.running:
+                self.stop()
+                self.start()

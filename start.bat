@@ -1,18 +1,36 @@
 @echo off
-REM Forza Motorsport DualSense - launcher (Windows). Runs main.py from source.
+REM Forza Motorsport DualSense v2 launcher (Windows)
 setlocal
-
 cd /d "%~dp0"
 
-REM Run from source: no ZUV loader, so the auto-updater is absent.
-set "FHDS_DEV=1"
+set "ARGS=%*"
+set "CONSOLE_MODE=0"
+echo %ARGS% | findstr /I /C:"--no-gui" /C:"--debug" >nul
+if not errorlevel 1 set "CONSOLE_MODE=1"
+
+if "%CONSOLE_MODE%"=="1" (
+    if exist ".venv\Scripts\python.exe" (
+        ".venv\Scripts\python.exe" "main.py" %*
+        exit /b %ERRORLEVEL%
+    )
+    where uv >nul 2>nul
+    if errorlevel 1 (
+        echo Neither .venv nor uv was found.
+        pause & exit /b 1
+    )
+    uv run python "main.py" %*
+    exit /b %ERRORLEVEL%
+)
+
+if exist ".venv\Scripts\pythonw.exe" (
+    start "" ".venv\Scripts\pythonw.exe" "main.py" %*
+    exit /b 0
+)
 
 where uv >nul 2>nul
 if errorlevel 1 (
-    echo uv is not installed. Download it from https://docs.astral.sh/uv/getting-started/installation/
+    echo Neither .venv\Scripts\pythonw.exe nor uv was found.
     pause & exit /b 1
 )
-
-uv run main.py %*
-endlocal
-exit /b %ERRORLEVEL%
+start "" uv run pythonw "main.py" %*
+exit /b 0

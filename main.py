@@ -1,100 +1,169 @@
-"""Forza Motorsport DualSense adaptive triggers - main entry point."""
+"""Forza Motorsport DualSense v2 - main entry point."""
+from __future__ import annotations
+
 import argparse
+import ctypes
 import logging
-import os
 import sys
+import time
 import traceback
 from datetime import datetime
+from pathlib import Path
 
-from modules import dualsense, forzamotorsport, loop
-from modules.config import paths, preferences, Settings
+from modules.config import PreferencesError, Settings, paths, preferences
+from modules.engine import RuntimeEngine
 
 log = logging.getLogger("fmds")
 
-# MARK: Crash log - only written on unhandled exceptions
-CRASH_LOG = paths.DATA / "crash.log"
+CRASH_LOG = paths.CRASH_LOG
+_MUTEX_NAME = "Local\\ForzaMotorsportDualSense_v2"
+_ERROR_ALREADY_EXISTS = 183
+_mutex_handle = None
 
 
-def _excepthook(exc_type, exc, tb):
-    if issubclass(exc_type, KeyboardInterrupt):
-        sys.__excepthook__(exc_type, exc, tb)
-        return
+def _install_excepthook() -> None:
+    def _hook(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc, tb)
+            return
+        try:
+            paths.DATA.mkdir(parents=True, exist_ok=True)
+            with open(CRASH_LOG, "w", encoding="utf-8") as f:
+                f.write(f"Crash at {datetime.now():%Y-%m-%d %H:%M:%S}\n\n")
+                traceback.print_exception(exc_type, exc, tb, file=f)
+        except OSError:
+            pass
+        log.critical("Unhandled exception", exc_info=(exc_type, exc, tb))
+
+    sys.excepthook = _hook
+
+
+def _acquire_single_instance() -> bool:
+    """Return True if this is the only running GUI instance on Windows."""
+    global _mutex_handle
+    if sys.platform != "win32":
+        return True
     try:
-        paths.DATA.mkdir(parents=True, exist_ok=True)
-        with open(CRASH_LOG, "w", encoding="utf-8") as f:
-            f.write(f"Crash at {datetime.now():%Y-%m-%d %H:%M:%S}\n\n")
-            traceback.print_exception(exc_type, exc, tb, file=f)
-    except OSError:
-        pass
-    log.critical("Unhandled exception", exc_info=(exc_type, exc, tb))
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.CreateMutexW(None, False, _MUTEX_NAME)
+        if not handle:
+            return True
+        if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        _mutex_handle = handle
+        return True
+    except Exception:
+        return True
 
 
-def run(s: Settings) -> None:
-    ds = dualsense.DualSense(
-        startup_pulse_force=s.startup_pulse_force,
-        enable_startup_pulse=s.enable_startup_pulse,
-        reconnect_interval_s=s.reconnect_interval_s,
-        enable_reconnect=s.enable_reconnect,
-        controller_lock_serial=s.controller_lock_serial,
+def _release_single_instance() -> None:
+    global _mutex_handle
+    if sys.platform == "win32" and _mutex_handle:
+        try:
+            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+        except Exception:
+            pass
+        _mutex_handle = None
+
+
+def _setup_logging(debug: bool = False, gui: bool = False) -> None:
+    level = logging.DEBUG if debug else logging.INFO
+    handlers: list[logging.Handler] = []
+    if not gui or sys.stderr is not None:
+        try:
+            handlers.append(logging.StreamHandler(sys.stderr))
+        except Exception:
+            pass
+    if not handlers:
+        handlers.append(logging.NullHandler())
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=handlers,
+        force=True,
     )
-    ds.open()
+
+
+def _load_settings(args: argparse.Namespace) -> Settings:
+    s = Settings()
     try:
-        with forzamotorsport.UDPListener(s.udp_host, s.udp_port, s.udp_timeout, s.packet_format) as listener:
-            log.info("Listening on %s:%d | Ctrl+C to quit", s.udp_host, s.udp_port)
-            log.info("  In game: SETTINGS > GAMEPLAY & HUD > UDP RACE TELEMETRY")
-            log.info("  Data Out: ON, IP 127.0.0.1, Port %d, Packet Format: %s", s.udp_port, s.packet_format)
-            loop.run(ds, listener, s)
-    finally:
-        ds.close()
-
-
-def run_tui(s: Settings) -> None:
-    from modules.tui import TriggerTUI
-    TriggerTUI(s).run()
-
-
-def _confirm(prompt: str) -> bool:
-    try:
-        return input(prompt).strip().lower() in ("y", "yes")
-    except (EOFError, KeyboardInterrupt):
-        return False
-
-
-# MARK: Entry point
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Forza Motorsport DualSense adaptive triggers")
-    p.add_argument("--host", default="127.0.0.1", help="UDP bind address")
-    p.add_argument("--port", type=int, default=None, help="UDP port")
-    p.add_argument("--format", choices=["sled", "dash"], default=None,
-                   help="Packet format (must match Forza Data Out Packet Format setting)")
-    p.add_argument("--debug", action="store_true", help="Verbose per-packet logs")
-    p.add_argument("--headless", action="store_true", help="Disable UI, use console logs")
-    p.add_argument("--tui", action="store_true", help="Force the Textual TUI")
-    args = p.parse_args()
-
-    settings = Settings()
-    try:
-        preferences.load(settings)
-    except preferences.PreferencesError as e:
-        print(f"\n{e}", file=sys.stderr)
-        if not _confirm(f"Reset {preferences.PATH.name} to defaults? "
-                        f"(backup saved as {preferences.PATH.name}.bak) [y/N]: "):
-            print("Aborted. Please fix or delete the file manually, then retry.",
-                  file=sys.stderr)
-            sys.exit(1)
+        preferences.load(s)
+    except PreferencesError as e:
+        log.warning("Preferences invalid (%s); backing up and resetting to defaults.", e)
         preferences.reset_file()
-        preferences.load(settings)
-    if args.host is not None: settings.udp_host = args.host
-    if args.port is not None: settings.udp_port = args.port
-    if args.format is not None: settings.packet_format = args.format
+        preferences.load(s)
 
-    sys.excepthook = _excepthook
+    if args.host is not None:
+        s.udp_host = args.host
+    if args.port is not None:
+        s.udp_port = args.port
+    if args.format is not None:
+        s.packet_format = args.format
+    return s
 
-    if args.headless:
-        if args.debug:
-            logging.basicConfig(level=logging.DEBUG, force=True)
+
+def _run_headless(engine: RuntimeEngine, replay_path: str | None) -> int:
+    engine.start()
+    try:
+        if replay_path:
+            target = Path(replay_path)
+            count = engine.start_replay(target, speed=1.0, loop=False)
+            engine.set_armed(True, user_initiated=True)
+            log.info("Headless replay started: %s (%d frames)", target, count)
         else:
-            logging.basicConfig(level=logging.INFO, force=True)
-        run(settings)
-    else:
-        run_tui(settings)
+            log.info("Headless mode running (UDP listener active). Press Ctrl+C to quit.")
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        log.info("Stopping headless mode...")
+    finally:
+        engine.stop()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Forza Motorsport DualSense v2")
+    p.add_argument("--minimized", action="store_true", help="Start hidden in the system tray")
+    p.add_argument("--no-gui", action="store_true", help="Run headless without Qt GUI")
+    p.add_argument("--replay", default=None, help="Replay a 90-column Forza CSV immediately")
+    p.add_argument("--host", default=None, help="Override UDP bind address")
+    p.add_argument("--port", type=int, default=None, help="Override UDP listen port")
+    p.add_argument("--format", choices=["sled", "dash"], default=None, help="Override packet format")
+    p.add_argument("--debug", action="store_true", help="Enable verbose debug logging")
+    args = p.parse_args(argv)
+
+    _install_excepthook()
+    _setup_logging(debug=args.debug, gui=not args.no_gui)
+
+    settings = _load_settings(args)
+    if args.replay and not Path(args.replay).is_file():
+        log.error("Replay CSV not found: %s", args.replay)
+        return 1
+
+    if args.no_gui:
+        engine = RuntimeEngine(settings)
+        return _run_headless(engine, args.replay)
+
+    if not _acquire_single_instance():
+        log.info("Another instance of Forza Motorsport DualSense v2 is already running.")
+        return 0
+
+    engine = RuntimeEngine(settings)
+    try:
+        from modules.gui import run_gui
+
+        start_minimized = bool(args.minimized or (settings.start_minimized and not args.replay))
+        if args.minimized:
+            start_minimized = True
+        elif args.replay:
+            start_minimized = False
+        return int(run_gui(settings, engine, start_minimized=start_minimized, replay_path=args.replay) or 0)
+    finally:
+        engine.stop()
+        _release_single_instance()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

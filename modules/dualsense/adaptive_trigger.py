@@ -46,6 +46,18 @@ def _pack_zones(strengths):
     )
 
 
+def unpack_zone_strengths(params: tuple[int, ...]) -> list[int]:
+    """从分区报文的前六字节还原十个强度值，未启用的区域返回零。"""
+    if len(params) < 6:
+        raise ValueError("分区参数至少需要六个字节")
+    active = int.from_bytes(params[:2], "little")
+    packed = int.from_bytes(params[2:6], "little")
+    return [
+        1 + ((packed >> (3 * i)) & 7) if active & (1 << i) else 0
+        for i in range(10)
+    ]
+
+
 # --- Effect primitives (raw HID frames) -----------------------------------
 
 def off():
@@ -54,14 +66,22 @@ def off():
 def rigid(force):
     return (M_RIGID, (0, _clamp(force)))
 
-def vibrate(freq, amp):
-    return (M_VIBRATE, (_clamp(freq), _clamp(amp)))
+def vibrate_simple(position, amplitude, frequency):
+    """简单振动的三个字节依次为频率、振幅和起始位置。"""
+    return (M_VIBRATE, (_clamp(frequency), _clamp(amplitude), _clamp(position)))
 
-def vibrate_zones(amp, freq, wall_zones):
-    """Per-zone vibrate: lower zones buzz at `amp` (1-8), top `wall_zones` stay maxed."""
+
+def vibrate(freq, amp):
+    """已弃用，请改用 vibrate_simple(0, amp, freq)。"""
+    return vibrate_simple(0, amp, freq)
+
+
+def vibrate_zones(amp, freq, start_zone=0, wall_zones=0):
+    """从指定区域开始振动，仅将末端指定数量的区域设为最大强度。"""
     a = max(1, min(8, int(amp)))
-    w = max(1, min(9, int(wall_zones)))
-    strengths = [a] * (10 - w) + [8] * w
+    start = max(0, min(10, int(start_zone)))
+    w = max(0, min(10 - start, int(wall_zones)))
+    strengths = [0] * start + [a] * (10 - start - w) + [8] * w
     return (M_VIBRATE_ZONES, _pack_zones(strengths) + (0, 0, _clamp(freq), 0))
 
 def rigid_zones(zones):
@@ -122,10 +142,6 @@ def weapon_limited(start_position, end_position, strength):
     e = max(s, min(s + 100, _clamp(end_position)))
     return (M_WEAPON_LIMITED, (s, e, max(0, min(10, int(strength)))))
 
-def vibrate_simple(position, amplitude, frequency):
-    """Simple_Vibration (0x06): buzz past `position`. Bytes [freq, amp, position] (raw 0-255)."""
-    return (M_VIBRATE, (_clamp(frequency), _clamp(amplitude), _clamp(position)))
-
 def feedback_slope(start_position, end_position, start_strength, end_strength):
     """Linear-ramp resistance from start..end zones. start 0-8, end start+1..9, strengths 1-8."""
     sp = max(0, min(8, int(start_position)))
@@ -149,7 +165,7 @@ EFFECTS = [
     ("rigid(255)",                   rigid(255)),
     ("vibrate(20, 180)",             vibrate(20, 180)),
     ("vibrate_simple(0,180,20)",     vibrate_simple(0, 180, 20)),
-    ("vibrate_zones(6, 20, 3)",      vibrate_zones(6, 20, 3)),
+    ("vibrate_zones(6, 20, wall_zones=3)", vibrate_zones(6, 20, wall_zones=3)),
     ("rigid_zones [top 2 maxed]",    rigid_zones([0]*8 + [8]*2)),
     ("rigid_zones [mid bump]",       rigid_zones([0,0,0,0,0,8,8,8,0,0])),
     ("feedback_slope(0,9,1,8)",      feedback_slope(0, 9, 1, 8)),
@@ -167,12 +183,12 @@ PREVIEW_HOLD_S = 3.0
 
 def _preview():
     try:
-        from .main import DualSense
+        from .hid_transport import DualSenseHID
     except ImportError:
         import os, sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-        from modules.dualsense.main import DualSense
-    ds = DualSense(enable_startup_pulse=False)
+        from modules.dualsense.hid_transport import DualSenseHID
+    ds = DualSenseHID(enable_startup_pulse=False)
     ds.open()
     print("Waiting for DualSense...")
     for _ in range(50):
@@ -196,22 +212,22 @@ def _preview():
             if choice == "a":
                 for label, frame in EFFECTS:
                     print(f"  {label}")
-                    ds.set(frame, frame)
+                    ds.set_triggers(frame, frame)
                     time.sleep(PREVIEW_HOLD_S)
-                ds.set(off(), off())
+                ds.set_triggers(off(), off())
                 continue
             if not choice.isdigit() or not (0 <= int(choice) < len(EFFECTS)):
                 print("Invalid.")
                 continue
             label, frame = EFFECTS[int(choice)]
             print(f"Playing: {label}  ({PREVIEW_HOLD_S}s)")
-            ds.set(frame, frame)
+            ds.set_triggers(frame, frame)
             time.sleep(PREVIEW_HOLD_S)
-            ds.set(off(), off())
+            ds.set_triggers(off(), off())
     except KeyboardInterrupt:
         pass
     finally:
-        ds.set(off(), off())
+        ds.set_triggers(off(), off())
         time.sleep(0.1)
         ds.close()
         print("Done.")

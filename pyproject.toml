@@ -1,14 +1,14 @@
 [project]
 name = "forzamotorsport-dualsense"
-version = "1.0.0"
-description = "Forza Motorsport DualSense adaptive triggers for PC"
+version = "2.0.0"
+description = "Forza Motorsport DualSense stereo VCM haptics, anti-bounce adaptive triggers, optimal shift advisor, and telemetry recorder for PC"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
     {name = "Forza DualSense"}
 ]
-keywords = ["forza", "motorsport", "dualsense", "adaptive-triggers", "playstation"]
+keywords = ["forza", "motorsport", "dualsense", "haptics", "adaptive-triggers", "playstation", "telemetry"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
@@ -19,9 +19,16 @@ classifiers = [
 ]
 
 dependencies = [
+    "PySide6>=6.7",
     "hidapi>=0.14.0",
+    "sounddevice>=0.4.6",
+    "numpy>=1.26.0",
     "psutil>=5.9.0",
-    "textual>=0.40.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
 ]
 
 [project.urls]

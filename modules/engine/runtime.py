@@ -1,0 +1,551 @@
+"""在独立线程中处理实时遥测、回放和手柄反馈。"""
+from __future__ import annotations
+
+import logging
+from collections import deque
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from threading import Event, Lock, RLock, Thread
+from time import monotonic
+
+from ..config import paths, preferences
+from ..config.settings import Settings
+from ..dualsense import DualSenseHID, VCMAudioOutput, adaptive_trigger
+from ..physics import CarDynoSnapshot, HapticsMapper, HapticState, Impulse, ShiftAdvisor, TriggerMapper
+from ..telemetry import (
+    CSVReplaySource, GameProcessWatcher, SessionInfo, TelemetryFrame,
+    TelemetryRecorder, UDPForwarder, UDPListener,
+)
+
+log = logging.getLogger(__name__)
+_ZERO = (0.0, 0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class TracePoint:
+    t: float
+    accel: float
+    brake: float
+    steer: float
+    macro: float
+    micro: float
+
+
+@dataclass
+class LiveSnapshot:
+    armed: bool = False
+    running: bool = False
+    game_running: bool = False
+    receiving_udp: bool = False
+    udp_hz: float = 0.0
+    replay_active: bool = False
+    replay_paused: bool = False
+    replay_progress: float = 0.0
+    replay_path: str = ""
+    replay_speed: float = 1.0
+
+    hid_connected: bool = False
+    hid_transport: str = ""
+    hid_serial: str = ""
+    vcm_running: bool = False
+    vcm_mode: str = ""
+    vcm_device: str = ""
+    hid_rumble_fallback: bool = False
+
+    is_race_on: bool = False
+    car_ordinal: int = 0
+    car_pi: int = 0
+    track_ordinal: int = 0
+    speed_kmh: float = 0.0
+    gear: int = 0
+    rpm: float = 0.0
+    max_rpm: float = 0.0
+    observed_max_rpm: float = 0.0
+    accel: int = 0
+    brake: int = 0
+    steer: int = 0
+    lap_number: int = 0
+    current_lap_time: float = 0.0
+    last_lap_time: float = 0.0
+    best_lap_time: float = 0.0
+
+    tire_slip_ratios: tuple[float, float, float, float] = _ZERO
+    tire_temps: tuple[float, float, float, float] = _ZERO
+    tire_wear: tuple[float, float, float, float] = _ZERO
+    wheel_curb: tuple[float, float, float, float] = _ZERO
+    front_lock_l: float = 0.0
+    front_lock_r: float = 0.0
+    rear_slip_l: float = 0.0
+    rear_slip_r: float = 0.0
+    oversteer_index: float = 0.0
+    macro_left: float = 0.0
+    macro_right: float = 0.0
+    micro_left: float = 0.0
+    micro_right: float = 0.0
+    l2_label: str = "IDLE"
+    r2_label: str = "IDLE"
+    l2_intensity: float = 0.0
+    r2_intensity: float = 0.0
+    shift_cue_active: bool = False
+    shift_optimal_rpm: float = 0.0
+
+    recording: bool = False
+    record_rows: int = 0
+    record_duration_s: float = 0.0
+    record_path: str = ""
+    dyno: CarDynoSnapshot | None = None
+    trace: list[TracePoint] = field(default_factory=list)
+    last_error: str = ""
+
+
+def _wheels(frame, prefix):
+    return tuple(getattr(frame, f"{prefix}_{wheel}") for wheel in ("fl", "fr", "rl", "rr"))
+
+
+def _unit(value):
+    return min(1.0, max(0.0, value))
+
+
+class RuntimeEngine:
+    def __init__(self, settings: Settings, hid_backend=None, vcm_backend=None,
+                 watcher=None, listener_factory=None):
+        s = self.settings = settings
+        self.hid = hid_backend if hid_backend is not None else DualSenseHID(
+            enable_startup_pulse=s.enable_startup_pulse, enable_reconnect=s.enable_reconnect,
+            reconnect_interval_s=s.reconnect_interval_s, controller_lock_serial=s.controller_lock_serial)
+        self.vcm = vcm_backend if vcm_backend is not None else VCMAudioOutput(s.audio_device_name)
+        self._watcher = watcher if watcher is not None else GameProcessWatcher()
+        self._factory = listener_factory
+        self._forwarder = UDPForwarder(s.udp_forward_targets, s.udp_forward_enabled)
+        self._listener = None
+        self._binding = None
+        self._retry_bind = 0.0
+        self._recorder = TelemetryRecorder(s.recordings_dir, s.record_min_seconds, enabled=s.auto_record)
+        self._advisor = ShiftAdvisor()
+        self._haptics = HapticsMapper()
+        self._triggers = TriggerMapper()
+        self._replay = CSVReplaySource()
+        self._generation = 0
+        self._lock = RLock()
+        self._view_lock = Lock()
+        self._snapshot = LiveSnapshot()
+        self._trace = deque(maxlen=240)
+        self._packets = deque()
+        self._stop = Event()
+        self._thread = self._audio_thread = self._test_thread = None
+        self._test_cancel = None
+        self._armed = self._user_disarmed_session = self._game = False
+        self._active = False
+        self._prev_triggers = None
+        self._mode_key = None
+        self._device = s.audio_device_name
+        self._next_audio = self._next_mode = self._next_watch = 0.0
+        self._last_time = self._next_dyno = 0.0
+
+    def _publish(self, **changes):
+        with self._view_lock:
+            self._snapshot = replace(self._snapshot, **changes)
+
+    def get_snapshot(self) -> LiveSnapshot:
+        with self._view_lock:
+            return replace(self._snapshot, trace=list(self._trace))
+
+    def _error(self, exc):
+        log.exception("运行时错误")
+        self._publish(last_error=str(exc))
+
+    def start(self):
+        with self._lock:
+            if self._thread is not None:
+                return
+            if self._stop.is_set():
+                self._forwarder.set_targets(self.settings.udp_forward_targets,
+                                            self.settings.udp_forward_enabled)
+                self._next_watch = self._next_audio = self._retry_bind = 0.
+            self._stop.clear()
+            self.hid.open()
+            self._neutral()
+            self._publish(running=True)
+            self._thread = Thread(target=self._loop, name="FM8", daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        if self._stop.is_set() and self._thread is None:
+            return
+        self._stop.set()
+        with self._lock:
+            self._neutral()
+        for thread in (self._thread, self._audio_thread, self._test_thread):
+            if thread:
+                thread.join()
+        with self._lock:
+            for close in (self._recorder.close, self._advisor.save, self.vcm.stop,
+                          self.hid.close, self._close_listener, self._forwarder.close):
+                try:
+                    close()
+                except Exception as exc:
+                    self._error(exc)
+            self._thread = None
+            self._game = self._armed = self._user_disarmed_session = False
+            self._replay.close()
+            self._packets.clear()
+            self._status()
+            self._publish(running=False, is_race_on=False)
+
+    def _neutral(self):
+        if self._test_cancel:
+            self._test_cancel.set()
+            self._test_cancel = None
+        self.hid.reset_neutral()
+        self.vcm.silence()
+        self._haptics.reset()
+        self._triggers.reset()
+        self._active = False
+        self._prev_triggers = self._mode_key = None
+        self._publish(macro_left=0., macro_right=0., micro_left=0., micro_right=0.,
+                      front_lock_l=0., front_lock_r=0., rear_slip_l=0., rear_slip_r=0.,
+                      oversteer_index=0., l2_label="IDLE", r2_label="IDLE",
+                      l2_intensity=0., r2_intensity=0., shift_cue_active=False,
+                      hid_rumble_fallback=False)
+
+    def set_armed(self, armed: bool, user_initiated: bool = True):
+        with self._lock:
+            if user_initiated:
+                self._user_disarmed_session = not armed
+            if not armed and (self._armed or self._test_cancel):
+                self._neutral()
+            self._armed = armed
+            self._publish(armed=armed)
+
+    def toggle_armed(self) -> bool:
+        with self._lock:
+            self.set_armed(not self._armed)
+            if self._armed and self._audio_ready():
+                self._mode(monotonic())
+                self.vcm.push_impulses([Impulse("shift_cue", .35, .35, 215., 65.)])
+            return self._armed
+
+    def _audio_ready(self):
+        return (self.settings.enable_vcm_audio and self.hid.connected
+                and self.hid.transport == "USB" and self.vcm.running)
+
+    def _mode(self, now):
+        audio = self._audio_ready() and (self._armed or self._test_cancel is not None)
+        key = (self.hid.connected, self.hid.transport, getattr(self.hid, "dev_serial", ""), audio)
+        if key != self._mode_key or (audio and now >= self._next_mode):
+            if audio or (self._mode_key and self._mode_key[-1]):
+                self.hid.set_audio_haptics_mode(audio)
+            if key != self._mode_key:
+                self._prev_triggers = None
+            self._mode_key = key
+            self._next_mode = now + 2
+
+    def _service_audio(self, now):
+        if self._audio_thread and self._audio_thread.is_alive():
+            return
+        name = self.settings.audio_device_name
+        wanted = self.settings.enable_vcm_audio and self.hid.transport == "USB"
+        if name == self._device and (wanted == self.vcm.running or now < self._next_audio):
+            return
+        self._next_audio = now + 3
+
+        def configure():
+            try:
+                if not wanted or name != self._device:
+                    self.vcm.stop()
+                if name != self._device:
+                    self.vcm.set_device_name(name)
+                    self._device = name
+                if wanted and not self._stop.is_set():
+                    self.vcm.start()
+            except Exception as exc:
+                self._error(exc)
+
+        self._audio_thread = Thread(target=configure, name="VCM", daemon=True)
+        self._audio_thread.start()
+
+    def _status(self):
+        r, rec = self._replay, self._recorder
+        hz = 0.0
+        if len(self._packets) > 1:
+            hz = (len(self._packets) - 1) / max(.001, self._packets[-1] - self._packets[0])
+        self._publish(
+            armed=self._armed, game_running=self._game, receiving_udp=bool(self._packets),
+            udp_hz=hz, replay_active=r.loaded, replay_path=str(r.path or ""),
+            replay_speed=r.speed, replay_paused=r.paused, replay_progress=r.progress,
+            hid_connected=self.hid.connected, hid_transport=self.hid.transport,
+            hid_serial=getattr(self.hid, "dev_serial", ""), vcm_running=self.vcm.running,
+            vcm_mode=getattr(self.vcm, "mode", ""), vcm_device=getattr(self.vcm, "device_label", ""),
+            recording=rec.recording, record_rows=rec.current_rows,
+            record_duration_s=rec.current_duration_s, record_path=str(rec.current_path or ""))
+
+    def _close_listener(self):
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+
+    def _listen(self, now):
+        s = self.settings
+        binding = (s.udp_host, s.udp_port, s.packet_format)
+        if binding != self._binding:
+            self._close_listener()
+            self._binding = binding
+            self._retry_bind = 0.
+        if self._listener is None and now >= self._retry_bind:
+            self._retry_bind = now + 3
+            self._listener = self._factory() if self._factory is not None else UDPListener(
+                s.udp_host, s.udp_port, min(.2, max(.1, s.udp_timeout)), s.packet_format, self._forwarder)
+        return self._listener
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                now = monotonic()
+                with self._lock:
+                    if now >= self._next_watch:
+                        self._next_watch = now + .5
+                        game = self._watcher.is_game_running()
+                        if self._game and not game:
+                            self._user_disarmed_session = False
+                        self._game = game
+                    if (self._game and not self._armed and self.settings.auto_arm_on_game
+                            and not self._user_disarmed_session):
+                        self.set_armed(True, False)
+                    self._service_audio(now)
+                    self._mode(now)
+                    generation = self._generation
+                    replay = self._replay.loaded
+                    listener = None if replay else self._listen(now)
+                # 阻塞收包时允许界面立即切换来源或进入待机。
+                frame = None
+                if listener is not None:
+                    frame, _ = listener.recv_frame()
+                with self._lock:
+                    if self._stop.is_set() or generation != self._generation:
+                        continue
+                    now = monotonic()
+                    if replay:
+                        frame = self._replay.next_frame(now)
+                        if frame is None and not self._replay.loop and self._replay.progress >= 1:
+                            self.stop_replay()
+                    elif frame is not None:
+                        self._packets.append(now)
+                        while self._packets[0] < now - 1:
+                            self._packets.popleft()
+                    elif self._packets and now - self._packets[-1] > .5:
+                        self._packets.clear()
+                        if self._active:
+                            self._neutral()
+                        self._publish(is_race_on=False)
+                    if frame is not None:
+                        self._process(frame, now, replay)
+                    self._status()
+                if frame is None:
+                    self._stop.wait(.004 if replay or listener else .1)
+            except Exception as exc:
+                with self._lock:
+                    self._error(exc)
+                    if self._active:
+                        self._neutral()
+                self._stop.wait(.1)
+
+    def _process(self, f: TelemetryFrame, now: float, replay: bool):
+        s = self.settings
+        if (not replay and not self._armed and f.is_race_on and s.auto_arm_on_game
+                and not self._user_disarmed_session):
+            self.set_armed(True, False)
+        dt = min(.1, now - self._last_time) if self._last_time else 1 / 60
+        self._last_time = now
+        cue = self._advisor.update(f, s, dt)
+        if not replay and s.auto_record:
+            self._recorder.push(f)
+        pi = f.car_performance_index
+        dyno = self._snapshot.dyno
+        if (now >= self._next_dyno or dyno is None or (replay and self._replay.progress >= 1) or
+                (dyno.car_ordinal, dyno.car_pi) != (f.car_ordinal, pi)):
+            dyno = self._advisor.get_snapshot(f.car_ordinal, pi)
+            self._next_dyno = now + .2
+
+        state, out, fallback = HapticState(), None, False
+        if self._armed and f.is_race_on:
+            if self._test_cancel:
+                self._neutral()
+            self._active = True
+            self._mode(now)
+            state = self._haptics.update(f, s, dt, cue)
+            out = self._triggers.update(f, s, now, cue)
+            pair = out.l2_frame, out.r2_frame
+            if pair != self._prev_triggers:
+                self.hid.set_triggers(*pair)
+                self._prev_triggers = pair
+            if self._audio_ready():
+                self.vcm.update_state(state)
+            elif s.vcm_fallback_hid_rumble:
+                fallback = True
+                self.hid.set_hid_rumble(max(state.macro_left, state.macro_right),
+                                        max(state.micro_left, state.micro_right))
+        elif self._active:
+            self._neutral()
+
+        point = TracePoint(now, _unit(f.accel / 255), _unit(f.brake / 255),
+                           max(-1., min(1., f.steer / 127)),
+                           _unit(max(state.macro_left, state.macro_right)),
+                           _unit(max(state.micro_left, state.micro_right)))
+        with self._view_lock:
+            self._trace.append(point)
+            self._snapshot = replace(
+                self._snapshot, is_race_on=f.is_race_on, car_ordinal=f.car_ordinal,
+                car_pi=pi, track_ordinal=f.track_ordinal, speed_kmh=f.speed_kmh,
+                gear=f.gear, rpm=f.rpm, max_rpm=f.max_rpm, observed_max_rpm=dyno.observed_max_rpm,
+                accel=f.accel, brake=f.brake, steer=f.steer, lap_number=f.lap_number,
+                current_lap_time=f.current_lap_time, last_lap_time=f.last_lap_time,
+                best_lap_time=f.best_lap_time, tire_slip_ratios=_wheels(f, "tire_slip_ratio"),
+                tire_temps=_wheels(f, "tire_temp"), tire_wear=_wheels(f, "tire_wear"),
+                wheel_curb=_wheels(f, "wheel_on_rumble_strip"),
+                front_lock_l=state.front_lock_l, front_lock_r=state.front_lock_r,
+                rear_slip_l=state.rear_slip_l, rear_slip_r=state.rear_slip_r,
+                oversteer_index=state.oversteer_index, macro_left=state.macro_left,
+                macro_right=state.macro_right, micro_left=state.micro_left, micro_right=state.micro_right,
+                l2_label=out.l2_label if out else "IDLE", r2_label=out.r2_label if out else "IDLE",
+                l2_intensity=out.l2_intensity if out else 0., r2_intensity=out.r2_intensity if out else 0.,
+                shift_cue_active=bool(out and cue), shift_optimal_rpm=dyno.gear_shift_rpms.get(f.gear, 0.),
+                dyno=dyno, hid_rumble_fallback=fallback)
+
+    def _change_source(self):
+        self._generation += 1
+        self._neutral()
+        self._packets.clear()
+        self._last_time = self._next_dyno = 0.
+        self._publish(is_race_on=False)
+        self._status()
+
+    def start_replay(self, csv_path: Path | str, speed: float = 1.0, loop: bool = False) -> int:
+        source = CSVReplaySource()
+        count = source.load(csv_path)
+        if not count:
+            return 0
+        source.set_speed(speed)
+        source.set_loop(loop)
+        with self._lock:
+            self._recorder.stop()
+            self._replay = source
+            self._change_source()
+        return count
+
+    def stop_replay(self):
+        with self._lock:
+            if self._replay.loaded:
+                self._replay.close()
+                self._change_source()
+
+    def set_replay_paused(self, paused: bool):
+        with self._lock:
+            if self._replay.loaded:
+                self._replay.set_paused(paused)
+                if paused and self._active:
+                    self._neutral()
+                self._status()
+
+    def set_replay_speed(self, speed: float):
+        with self._lock:
+            self._replay.set_speed(speed)
+            self._status()
+
+    def seek_replay(self, progress_0_to_1: float):
+        with self._lock:
+            if self._replay.loaded:
+                self._replay.seek(round(_unit(progress_0_to_1) * (self._replay.total_frames - 1)))
+                self._change_source()
+
+    def seed_dyno_from_csv(self, csv_path: Path | str) -> int:
+        with self._lock:
+            # 读取大型 CSV 时不能让手柄持续输出上一帧的效果。
+            if self._active or self._test_cancel:
+                self._neutral()
+            self._next_dyno = 0.
+            count = self._advisor.seed_from_csv(csv_path)
+            dyno = self.get_dyno_snapshot()
+            if dyno:
+                self._publish(dyno=dyno, observed_max_rpm=dyno.observed_max_rpm)
+            return count
+
+    def get_dyno_snapshot(self, car_ordinal: int = 0, car_pi: int = 0) -> CarDynoSnapshot | None:
+        with self._lock:
+            if not car_ordinal:
+                car_ordinal, car_pi = self._snapshot.car_ordinal, self._snapshot.car_pi
+            return self._advisor.get_snapshot(car_ordinal, car_pi) if car_ordinal else None
+
+    def recordings_dir(self) -> Path:
+        return Path(self.settings.recordings_dir or paths.RECORDINGS_DIR)
+
+    def recent_sessions(self, limit: int = 50) -> list[SessionInfo]:
+        return self._recorder.recent_sessions(limit)
+
+    def apply_settings_live(self):
+        s = self.settings
+        self._forwarder.set_targets(s.udp_forward_targets, s.udp_forward_enabled)
+        with self._lock:
+            self._recorder.set_output_dir(s.recordings_dir)
+            self._recorder.set_min_seconds(s.record_min_seconds)
+            self._recorder.set_enabled(s.auto_record)
+            self.hid.set_reconnect_enabled(s.enable_reconnect)
+            self.hid.set_reconnect_interval(s.reconnect_interval_s)
+            self.hid.set_selection(s.controller_lock_serial)
+            if self._active:
+                self._neutral()
+            self._next_audio = 0.
+            self._generation += 1
+            if self._thread:
+                self._service_audio(monotonic())
+
+    def reset_defaults(self):
+        preferences.reset(self.settings)
+        self.apply_settings_live()
+
+    def test_effect(self, kind: str):
+        if kind not in ("macro", "micro", "shift_cue", "l2_micro"):
+            raise ValueError(f"未知测试效果：{kind}")
+        with self._lock:
+            if self._active or self._stop.is_set():
+                return
+            self._neutral()
+            cancel = self._test_cancel = Event()
+            self._mode(monotonic())
+            self._test_thread = Thread(target=self._desk_test, args=(kind, cancel), daemon=True)
+            self._test_thread.start()
+
+    def _desk_test(self, kind, cancel):
+        try:
+            for step in range(11 if kind == "micro" else 2):
+                with self._lock:
+                    if cancel.is_set():
+                        return
+                    if kind == "l2_micro":
+                        off = adaptive_trigger.off()
+                        left = adaptive_trigger.vibrate_zones(amp=2, freq=46, start_zone=1, wall_zones=0)
+                        self.hid.set_triggers(off if step else left, off)
+                        delay = 0. if step else .6
+                    elif not self._audio_ready():
+                        return
+                    elif kind == "micro":
+                        pan = step / 10
+                        self.vcm.update_state(HapticState(
+                            micro_left=.24 * (1 - pan), micro_right=.24 * pan,
+                            micro_freq_left=200., micro_freq_right=200.,
+                            micro_grit_left=.7, micro_grit_right=.7))
+                        delay = .05
+                    elif kind == "macro":
+                        self.vcm.push_impulses([Impulse("impact", .32 if not step else .04,
+                                                       .32 if step else .04, 52., 245.)])
+                        delay = .275
+                    else:
+                        self.vcm.push_impulses([Impulse("shift_cue", .35, .35, 215., 65.)])
+                        delay = .11
+                if cancel.wait(delay):
+                    return
+        except Exception as exc:
+            self._error(exc)
+        finally:
+            with self._lock:
+                if self._test_cancel is cancel:
+                    self._neutral()

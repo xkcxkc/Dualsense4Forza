@@ -1,88 +1,230 @@
-"""All tunables in one place. Forces 0-255, frequencies in Hz."""
+"""Settings model, presets, and shared field metadata for v2."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+VALID_L2_MODES = ("micro_hf_anti_bounce", "pure_vcm", "pulse_abs")
+
+PRESETS: dict[str, dict[str, object]] = {
+    "abs_tc_off_pro": {
+        "macro_gain": 1.0,
+        "micro_gain": 1.0,
+        "brake_feedback_gain": 0.85,
+        "throttle_shift_gain": 0.85,
+        "l2_mode": "micro_hf_anti_bounce",
+        "l2_base_resistance": 0,
+        "l2_max_amp": 2,
+        "l2_prelock_start": 0.68,
+        "l2_lock_start": 1.10,
+        "l2_freq_prelock": 46,
+        "l2_freq_lock": 36,
+        "enable_r2_traction": True,
+        "r2_max_amp": 2,
+        "r2_slip_start": 0.60,
+        "r2_oversteer_start": 0.72,
+        "r2_shift_tap": False,
+        "vcm_curb_gain": 1.0,
+        "vcm_suspension_gain": 1.0,
+        "vcm_shift_thump_gain": 0.9,
+        "vcm_surface_gain": 0.8,
+        "vcm_tire_scrub_gain": 1.0,
+        "vcm_engine_gain": 0.08,
+        "enable_shift_cue": True,
+        "shift_cue_gain": 1.0,
+    },
+    "pure_vcm_zero_bounce": {
+        "macro_gain": 1.0,
+        "micro_gain": 1.2,
+        "brake_feedback_gain": 0.0,
+        "throttle_shift_gain": 0.85,
+        "l2_mode": "pure_vcm",
+        "l2_base_resistance": 0,
+        "l2_max_amp": 1,
+        "l2_prelock_start": 0.68,
+        "l2_lock_start": 1.10,
+        "l2_freq_prelock": 46,
+        "l2_freq_lock": 36,
+        "enable_r2_traction": True,
+        "r2_max_amp": 1,
+        "r2_slip_start": 0.60,
+        "r2_oversteer_start": 0.72,
+        "r2_shift_tap": False,
+        "vcm_curb_gain": 1.0,
+        "vcm_suspension_gain": 1.0,
+        "vcm_shift_thump_gain": 0.9,
+        "vcm_surface_gain": 0.8,
+        "vcm_tire_scrub_gain": 1.25,
+        "vcm_engine_gain": 0.08,
+        "enable_shift_cue": True,
+        "shift_cue_gain": 1.0,
+    },
+    "immersion": {
+        "macro_gain": 1.35,
+        "micro_gain": 1.25,
+        "brake_feedback_gain": 1.0,
+        "throttle_shift_gain": 1.05,
+        "l2_mode": "micro_hf_anti_bounce",
+        "l2_base_resistance": 1,
+        "l2_max_amp": 3,
+        "l2_prelock_start": 0.68,
+        "l2_lock_start": 1.10,
+        "l2_freq_prelock": 46,
+        "l2_freq_lock": 36,
+        "enable_r2_traction": True,
+        "r2_max_amp": 3,
+        "r2_slip_start": 0.60,
+        "r2_oversteer_start": 0.72,
+        "r2_shift_tap": True,
+        "vcm_curb_gain": 1.25,
+        "vcm_suspension_gain": 1.2,
+        "vcm_shift_thump_gain": 1.2,
+        "vcm_surface_gain": 1.1,
+        "vcm_tire_scrub_gain": 1.1,
+        "vcm_engine_gain": 0.22,
+        "enable_shift_cue": True,
+        "shift_cue_gain": 1.1,
+    },
+    "abs_on_comfort": {
+        "macro_gain": 0.95,
+        "micro_gain": 0.9,
+        "brake_feedback_gain": 1.0,
+        "throttle_shift_gain": 0.9,
+        "l2_mode": "pulse_abs",
+        "l2_base_resistance": 1,
+        "l2_max_amp": 4,
+        "l2_prelock_start": 0.68,
+        "l2_lock_start": 1.10,
+        "l2_freq_prelock": 30,
+        "l2_freq_lock": 22,
+        "enable_r2_traction": True,
+        "r2_max_amp": 2,
+        "r2_slip_start": 0.60,
+        "r2_oversteer_start": 0.72,
+        "r2_shift_tap": False,
+        "vcm_curb_gain": 1.0,
+        "vcm_suspension_gain": 1.0,
+        "vcm_shift_thump_gain": 0.9,
+        "vcm_surface_gain": 0.8,
+        "vcm_tire_scrub_gain": 1.0,
+        "vcm_engine_gain": 0.10,
+        "enable_shift_cue": True,
+        "shift_cue_gain": 1.0,
+    },
+}
+
+PRESET_META: dict[str, dict[str, str]] = {
+    "abs_tc_off_pro": {
+        "label_key": "ABS/TC OFF Pro",
+        "desc_key": "High-freq micro fingertip warning with zero brake bounce.",
+    },
+    "pure_vcm_zero_bounce": {
+        "label_key": "Pure VCM Zero-Bounce",
+        "desc_key": "L2 stays completely free; all lockup cues via stereo grip VCM.",
+    },
+    "immersion": {
+        "label_key": "Immersion",
+        "desc_key": "Stronger curb, suspension, shift thump, and road texture.",
+    },
+    "abs_on_comfort": {
+        "label_key": "ABS ON Comfort",
+        "desc_key": "Classic pulsed ABS trigger feel with balanced VCM haptics.",
+    },
+}
+
+GLOBAL_FIELDS = frozenset({
+    "udp_host",
+    "udp_port",
+    "udp_timeout",
+    "packet_format",
+    "udp_forward_enabled",
+    "udp_forward_targets",
+    "auto_record",
+    "recordings_dir",
+    "record_min_seconds",
+    "hotkey_toggle",
+    "start_minimized",
+    "auto_arm_on_game",
+    "enable_reconnect",
+    "reconnect_interval_s",
+    "enable_startup_pulse",
+    "controller_lock_serial",
+    "audio_device_name",
+    "language",
+})
 
 
 @dataclass
 class Settings:
-    # MARK: UDP
-    udp_host: str = "127.0.0.1"               # bind address for Forza Data Out
-    udp_port: int = 5300                      # match Forza HUD setting
-    udp_timeout: float = 0.5                  # socket recv timeout (s)
-    packet_format: str = "dash"               # "sled" or "dash" - must match Forza Data Out Packet Format setting
+    # Master controls
+    preset_name: str = "abs_tc_off_pro"
+    macro_gain: float = 1.0
+    micro_gain: float = 1.0
+    brake_feedback_gain: float = 0.85
+    throttle_shift_gain: float = 0.85
 
-    # MARK: Pedal shared
-    pedal_value_max: int = 255                # raw pedal byte range. DO NOT CHANGE
+    # L2 anti-bounce brake trigger
+    l2_mode: str = "micro_hf_anti_bounce"
+    l2_base_resistance: int = 0
+    l2_max_amp: int = 2
+    l2_prelock_start: float = 0.68
+    l2_lock_start: float = 1.10
+    l2_freq_prelock: int = 46
+    l2_freq_lock: int = 36
 
-    # MARK: Pedal dead zones
-    accel_deadzone: int = 30                  # ignore throttle pedal below this byte
-    brake_deadzone: int = 50                  # ignore brake pedal below this byte
+    # R2 traction / oversteer trigger
+    enable_r2_traction: bool = True
+    r2_max_amp: int = 2
+    r2_slip_start: float = 0.60
+    r2_oversteer_start: float = 0.72
+    r2_shift_tap: bool = False
 
-    # MARK: L2 static wall (optional)
-    enable_brake_static_wall: bool = False    # optional fixed wall mid-travel
-    brake_static_wall_at: int = 128           # pedal byte where the static wall sits
-    brake_static_wall_force: int = 255        # static wall strength
+    # VCM audio haptics
+    enable_vcm_audio: bool = True
+    vcm_fallback_hid_rumble: bool = True
+    vcm_curb_gain: float = 1.0
+    vcm_suspension_gain: float = 1.0
+    vcm_shift_thump_gain: float = 0.9
+    vcm_surface_gain: float = 0.8
+    vcm_tire_scrub_gain: float = 1.0
+    vcm_engine_gain: float = 0.08
+    audio_device_name: str = ""
 
-    # MARK: L2 ABS pulse
-    # Vibrates when tire slip crosses thresholds under hard braking.
-    enable_abs: bool = True
-    abs_brake_threshold: int = 80             # min brake byte to arm
-    abs_min_speed_kmh: float = 15.0           # min speed to arm
-    abs_slip_ratio_threshold: float = 1.0     # per-wheel slip trigger
-    abs_combined_slip_threshold: float = 1.0  # combined slip trigger
-    abs_freq: int = 10                        # pulse frequency
-    abs_amp: int = 20                         # pulse amplitude
+    # Optimal shift advisor
+    enable_shift_cue: bool = True
+    shift_lead_ms: float = 140.0
+    shift_cue_gain: float = 1.0
+    shift_min_gear: int = 1
 
-    # MARK: R2 rev limiter
-    # Vibrates when rpm/max_rpm exceeds the ratio; brief hold smooths rpm bounce.
-    enable_rev_limiter: bool = True
-    rev_limit_ratio: float = 0.93             # fraction of max_rpm to fire at
-    rev_limit_freq: int = 30                  # distinct from gravel/dirt drift (15/45 Hz)
-    rev_limit_amp: int = 12                   # stronger than any drift surface so the warning stands out
-    rev_limit_hold_ms: float = 120.0          # min on-time per trigger
+    # Network & telemetry recorder
+    udp_host: str = "127.0.0.1"
+    udp_port: int = 5300
+    udp_timeout: float = 0.2
+    packet_format: str = "dash"
+    udp_forward_enabled: bool = False
+    udp_forward_targets: list[str] = field(default_factory=lambda: ["127.0.0.1:8000"])
+    auto_record: bool = True
+    recordings_dir: str = ""
+    record_min_seconds: float = 15.0
 
-    # MARK: R2 wheelspin buzz
-    # `wheelspin_amp` is the tarmac reference. Off-road / water amps scale off it
-    # (water 0.5x, dirt 1.5x, gravel 2x). Surface freqs are fixed in code.
-    enable_wheelspin_buzz: bool = True
-    wheelspin_amp: int = 3
-
-    # MARK: R2 grip limit warning
-    # Progressive vibration as tire_combined_slip approaches this threshold.
-    # 0 = full grip, threshold = grip limit. Beyond threshold = wheelspin_buzz.
-    enable_grip_limit_warning: bool = True
-    grip_limit_slip_threshold: float = 0.8    # combined slip value = grip limit
-    grip_limit_freq: int = 80                 # higher freq = sharper feel
-    grip_limit_amp: int = 10                  # base amplitude (progressive)
-    grip_limit_min_speed_kmh: float = 20.0    # don't warn at parking speeds
-
-    # MARK: System - startup pulse
-    enable_startup_pulse: bool = True
-    startup_pulse_force: int = 150            # one-shot force test on connect
-
-    # MARK: System - reconnect
-    # Off by default for HidHide compatibility. On = USB unplug/replug recovers without restart.
-    enable_reconnect: bool = False
-    reconnect_interval_s: float = 5.0         # retry cadence when disconnected
-
-    # MARK: System - controller selection
-    # Lock to a specific DualSense by serial. Empty = auto (first found).
-    # Soft lock: falls back to first-found if the locked one is missing.
-    # USB and BT report different serials for the same controller.
+    # System & quiet residency
+    hotkey_toggle: str = "F9"
+    start_minimized: bool = True
+    auto_arm_on_game: bool = True
+    enable_reconnect: bool = True
+    reconnect_interval_s: float = 2.0
+    enable_startup_pulse: bool = False
     controller_lock_serial: str = ""
-
-    # MARK: System - updates
-    check_for_updates: bool = False           # ZUV loader checks GitHub for a new release at launch
-
-    # MARK: System - language
-    # Module name in `lang/` (en, zh). Unknown codes fall back to English.
     language: str = "zh"
 
-    # MARK: System - auto exit
-    # Closes when the game process disappears; telemetry-lost is a fallback for Task Manager kills.
-    exit_on_game_close: bool = True
-    game_process_name_contains: tuple = ("forzamotorsport",)   # substring match, case-insensitive
-    game_poll_interval_s: float = 2.0                # psutil scan cadence
-    telemetry_lost_exit_s: float = 60.0              # quit if no packets for this long after first packet
+
+def apply_preset(s: Settings, name: str) -> bool:
+    """Apply a built-in preset to tuning fields without changing system settings."""
+    preset = PRESETS.get(name)
+    if preset is None:
+        return False
+    for key, val in preset.items():
+        if hasattr(s, key) and key not in GLOBAL_FIELDS:
+            setattr(s, key, val)
+    s.preset_name = name
+    return True
