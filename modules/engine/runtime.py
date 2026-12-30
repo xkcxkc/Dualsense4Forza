@@ -116,6 +116,17 @@ def _unit(value):
     return min(1.0, max(0.0, value))
 
 
+def _shift_led_mask(rpm: float, target_rpm: float, gear: int, cue_active: bool, now: float) -> int:
+    """Map RPM approaching optimal shift point to the 5 bottom white DualSense player LEDs."""
+    if target_rpm <= 0.0 or not (1 <= gear <= 10):
+        return 0x00
+    p = _unit((rpm / target_rpm - 0.78) / 0.22)
+    if cue_active or p >= 0.99:
+        return 0x1F if (int(now * 10.0) % 2 == 0) else 0x00
+    n = min(5, max(0, int(p * 5.0 + 0.9999)))
+    return (1 << n) - 1
+
+
 class RuntimeEngine:
     def __init__(self, settings: Settings, hid_backend=None, vcm_backend=None,
                  watcher=None, listener_factory=None):
@@ -153,6 +164,7 @@ class RuntimeEngine:
         self._armed = self._user_disarmed_session = self._game = False
         self._active = False
         self._prev_triggers = None
+        self._prev_leds: int | None = None
         self._mode_key = None
         self._device = s.audio_device_name
         self._next_audio = self._next_mode = self._next_watch = 0.0
@@ -219,7 +231,7 @@ class RuntimeEngine:
         self._haptics.reset()
         self._triggers.reset()
         self._active = False
-        self._prev_triggers = self._mode_key = None
+        self._prev_triggers = self._prev_leds = self._mode_key = None
         self._publish(macro_left=0., macro_right=0., micro_left=0., micro_right=0.,
                       front_lock_l=0., front_lock_r=0., rear_slip_l=0., rear_slip_r=0.,
                       oversteer_index=0., l2_label="IDLE", r2_label="IDLE",
@@ -412,6 +424,12 @@ class RuntimeEngine:
             if pair != self._prev_triggers:
                 self.hid.set_triggers(*pair)
                 self._prev_triggers = pair
+            opt_rpm = dyno.gear_shift_rpms.get(f.gear, 0.0)
+            target_rpm = opt_rpm if opt_rpm > 0.0 else (dyno.observed_max_rpm or f.max_rpm) * 0.92
+            led_mask = _shift_led_mask(f.rpm, target_rpm, f.gear, bool(cue), now)
+            if led_mask != self._prev_leds:
+                self.hid.set_player_leds(led_mask)
+                self._prev_leds = led_mask
             if self._audio_ready():
                 self.vcm.update_state(state)
             elif s.vcm_fallback_hid_rumble:

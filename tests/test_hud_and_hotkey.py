@@ -130,3 +130,38 @@ def test_hud_coach_and_main_window_offscreen_render():
     assert win.tabs.count() == 4
     win.refresh_from_snapshot(snap)
     win.shutdown()
+
+
+def test_dualsense_player_led_report_offsets():
+    import zlib
+    from modules.dualsense.hid_transport import _BT, _BT_CRC_SEED, _USB, _led_report
+
+    usb = _led_report(_USB, 0x07)
+    assert len(usb) == 64
+    assert usb[0] == 0x02
+    assert usb[1] == 0x00  # valid_flag0 untouched so audio haptics/triggers stay intact
+    assert usb[2] == 0x10  # DS_OUTPUT_VALID_FLAG1_PLAYER_INDICATOR_CONTROL_ENABLE
+    assert usb[44] == (0x07 | 0x20)
+
+    bt = _led_report(_BT, 0x1F)
+    assert len(bt) == 78
+    assert bt[:2] == b"\x31\x02"
+    assert bt[2] == 0x00
+    assert bt[3] == 0x10
+    assert bt[45] == (0x1F | 0x20)
+    assert bt[74:] == zlib.crc32(bt[:74], _BT_CRC_SEED).to_bytes(4, "little")
+
+
+def test_shift_led_mask_progression():
+    from modules.engine.runtime import _shift_led_mask
+
+    assert _shift_led_mask(5000, 7500, 3, False, 0.0) == 0x00
+    assert _shift_led_mask(6000, 7500, 3, False, 0.0) == 0x01
+    assert _shift_led_mask(6450, 7500, 3, False, 0.0) == 0x03
+    assert _shift_led_mask(6750, 7500, 3, False, 0.0) == 0x07
+    assert _shift_led_mask(7050, 7500, 3, False, 0.0) == 0x0F
+    assert _shift_led_mask(7350, 7500, 3, False, 0.0) == 0x1F
+    assert _shift_led_mask(7000, 7500, 3, True, 0.0) == 0x1F
+    assert _shift_led_mask(7000, 7500, 3, True, 0.1) == 0x00
+    assert _shift_led_mask(7400, 7500, 0, False, 0.0) == 0x00
+

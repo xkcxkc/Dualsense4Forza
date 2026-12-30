@@ -82,6 +82,19 @@ def _report(lay, flags, triggers=_NEUTRAL, motors=(0, 0), speaker_volume=None):
     return bytes(buf)
 
 
+def _led_report(lay, mask: int) -> bytes:
+    """Isolated Player LED update (valid_flag0=0 leaves haptics/triggers untouched)."""
+    buf = bytearray(lay["size"])
+    base = lay["offset"]
+    buf[:base] = b"\x31\x02" if base == 2 else b"\x02"
+    buf[base] = 0x00
+    buf[base + 1] = 0x10  # DS_OUTPUT_VALID_FLAG1_PLAYER_INDICATOR_CONTROL_ENABLE
+    buf[base + 43] = (int(mask) & 0x1F) | 0x20  # 5 bottom white LEDs + instant brightness
+    if base == 2:
+        buf[74:] = zlib.crc32(buf[:74], _BT_CRC_SEED).to_bytes(4, "little")
+    return bytes(buf)
+
+
 def _write(dev, report):
     if dev.write(report) == -1:
         raise OSError("手柄写入失败")
@@ -130,7 +143,8 @@ class DualSenseHID:
         self._audio = False
         self._speaker = True
         self._speaker_vol = 0x55
-        self._dirty_triggers = self._dirty_mode = False
+        self._player_leds = 0x04
+        self._dirty_triggers = self._dirty_mode = self._dirty_leds = False
 
     @property
     def connected(self) -> bool:
@@ -204,12 +218,22 @@ class DualSenseHID:
             self._dirty_mode = True
         self._wake.set()
 
+    def set_player_leds(self, mask: int) -> None:
+        val = int(mask) & 0x1F
+        with self._lock:
+            if self._player_leds == val:
+                return
+            self._player_leds = val
+            self._dirty_leds = True
+        self._wake.set()
+
     def reset_neutral(self):
         with self._lock:
             self._triggers = _NEUTRAL
             self._motors = (0, 0)
             self._audio = False
-            self._dirty_triggers = self._dirty_mode = True
+            self._player_leds = 0x04
+            self._dirty_triggers = self._dirty_mode = self._dirty_leds = True
         self._wake.set()
 
     def set_reconnect_enabled(self, enabled: bool):
@@ -263,6 +287,7 @@ class DualSenseHID:
         if dev is not None:
             try:
                 _write(dev, _report(self.lay, TRIG_FLAGS | 3))
+                _write(dev, _led_report(self.lay, 0x04))
             except (OSError, RuntimeError):
                 pass
             finally:
@@ -270,10 +295,11 @@ class DualSenseHID:
 
     def _exchange(self):
         with self._lock:
-            mode, triggers = self._dirty_mode, self._dirty_triggers
-            self._dirty_mode = self._dirty_triggers = False
+            mode, triggers, leds = self._dirty_mode, self._dirty_triggers, self._dirty_leds
+            self._dirty_mode = self._dirty_triggers = self._dirty_leds = False
             audio, motors, effects = self._audio, self._motors, self._triggers
             speaker, speaker_vol = self._speaker, self._speaker_vol
+            player_leds = self._player_leds
         if mode:
             if audio:
                 flags = (0x02 | 0x20 | 0x80) if (speaker and self.lay is _USB) else 0x02
@@ -283,6 +309,8 @@ class DualSenseHID:
                 _write(self.dev, _report(self.lay, 0x03, motors=motors))
         if triggers:
             _write(self.dev, _report(self.lay, TRIG_FLAGS, effects))
+        if leds:
+            _write(self.dev, _led_report(self.lay, player_leds))
 
         # 一次唤醒排空积压，避免拔出后仍从队列读到旧输入。
         got_any = False
