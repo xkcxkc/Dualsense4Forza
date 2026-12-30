@@ -140,6 +140,26 @@ def test_process_watcher_caches_background_scan(monkeypatch):
     assert calls == [["name"]]
 
 
+def test_process_watcher_matches_fm8_release_exe_substring(monkeypatch):
+    class FakeProc:
+        info = {"name": "forza_steamworks_release_final.exe"}
+
+    monkeypatch.setattr(process_watch.psutil, "process_iter", lambda attrs: [FakeProc()])
+    watcher = process_watch.GameProcessWatcher(poll_interval_s=0.0)
+    watcher._poll()
+    assert watcher._running is True
+
+
+def test_udp_forwarder_skips_self_loop_target():
+    forwarder = UDPForwarder(["127.0.0.1:8000", "127.0.0.1:8001"],
+                             enabled=True, ignore_port=8000, ignore_host="127.0.0.1")
+    try:
+        assert len(forwarder._destinations) == 1
+        assert forwarder._destinations[0][1][1] == 8001
+    finally:
+        forwarder.close()
+
+
 def test_recorder_flushes_csv_and_discards_short_sessions(recording_dir):
     recorder = TelemetryRecorder(recording_dir, min_seconds=1)
     frame = TelemetryFrame(is_race_on=True, car_ordinal=123, track_ordinal=456, speed_ms=23.5)

@@ -116,7 +116,8 @@ class RuntimeEngine:
         self.vcm = vcm_backend if vcm_backend is not None else VCMAudioOutput(s.audio_device_name)
         self._watcher = watcher if watcher is not None else GameProcessWatcher()
         self._factory = listener_factory
-        self._forwarder = UDPForwarder(s.udp_forward_targets, s.udp_forward_enabled)
+        self._forwarder = UDPForwarder(s.udp_forward_targets, s.udp_forward_enabled,
+                                       ignore_port=s.udp_port, ignore_host=s.udp_host)
         self._listener = None
         self._binding = None
         self._retry_bind = 0.0
@@ -160,7 +161,9 @@ class RuntimeEngine:
                 return
             if self._stop.is_set():
                 self._forwarder.set_targets(self.settings.udp_forward_targets,
-                                            self.settings.udp_forward_enabled)
+                                            self.settings.udp_forward_enabled,
+                                            ignore_port=self.settings.udp_port,
+                                            ignore_host=self.settings.udp_host)
                 self._next_watch = self._next_audio = self._retry_bind = 0.
             self._stop.clear()
             self.hid.open()
@@ -234,7 +237,10 @@ class RuntimeEngine:
         key = (self.hid.connected, self.hid.transport, getattr(self.hid, "dev_serial", ""), audio)
         if key != self._mode_key or (audio and now >= self._next_mode):
             if audio or (self._mode_key and self._mode_key[-1]):
-                self.hid.set_audio_haptics_mode(audio)
+                if audio and key == self._mode_key:
+                    self.hid.set_audio_haptics_mode(True, force=True)
+                else:
+                    self.hid.set_audio_haptics_mode(audio)
             if key != self._mode_key:
                 self._prev_triggers = None
             self._mode_key = key
@@ -483,7 +489,8 @@ class RuntimeEngine:
 
     def apply_settings_live(self):
         s = self.settings
-        self._forwarder.set_targets(s.udp_forward_targets, s.udp_forward_enabled)
+        self._forwarder.set_targets(s.udp_forward_targets, s.udp_forward_enabled,
+                                    ignore_port=s.udp_port, ignore_host=s.udp_host)
         with self._lock:
             self._recorder.set_output_dir(s.recordings_dir)
             self._recorder.set_min_seconds(s.record_min_seconds)

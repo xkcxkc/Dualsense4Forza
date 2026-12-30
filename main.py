@@ -17,6 +17,7 @@ log = logging.getLogger("fmds")
 
 CRASH_LOG = paths.CRASH_LOG
 _MUTEX_NAME = "Local\\ForzaMotorsportDualSense_v2"
+_IPC_SERVER_NAME = "ForzaMotorsportDualSense_v2_IPC"
 _ERROR_ALREADY_EXISTS = 183
 _mutex_handle = None
 
@@ -104,6 +105,24 @@ def _load_settings(args: argparse.Namespace) -> Settings:
     return s
 
 
+def _wake_existing_instance() -> bool:
+    """Ask an already-running GUI instance to open its dashboard window."""
+    try:
+        from PySide6.QtNetwork import QLocalSocket
+
+        sock = QLocalSocket()
+        sock.connectToServer(_IPC_SERVER_NAME)
+        if not sock.waitForConnected(500):
+            return False
+        sock.write(b"SHOW\n")
+        sock.flush()
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return True
+    except Exception:
+        return False
+
+
 def _run_headless(engine: RuntimeEngine, replay_path: str | None) -> int:
     engine.start()
     try:
@@ -126,6 +145,7 @@ def _run_headless(engine: RuntimeEngine, replay_path: str | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Forza Motorsport DualSense v2")
     p.add_argument("--minimized", action="store_true", help="Start hidden in the system tray")
+    p.add_argument("--show", action="store_true", help="Force showing the dashboard window")
     p.add_argument("--no-gui", action="store_true", help="Run headless without Qt GUI")
     p.add_argument("--replay", default=None, help="Replay a 90-column Forza CSV immediately")
     p.add_argument("--host", default=None, help="Override UDP bind address")
@@ -147,18 +167,23 @@ def main(argv: list[str] | None = None) -> int:
         return _run_headless(engine, args.replay)
 
     if not _acquire_single_instance():
-        log.info("Another instance of Forza Motorsport DualSense v2 is already running.")
+        if not args.minimized:
+            woke = _wake_existing_instance()
+            log.info("Existing instance notified to show dashboard: %s", woke)
+        else:
+            log.info("Another instance of Forza Motorsport DualSense v2 is already running.")
         return 0
 
     engine = RuntimeEngine(settings)
     try:
         from modules.gui import run_gui
 
-        start_minimized = bool(args.minimized or (settings.start_minimized and not args.replay))
-        if args.minimized:
-            start_minimized = True
-        elif args.replay:
+        if args.show or args.replay:
             start_minimized = False
+        elif args.minimized:
+            start_minimized = True
+        else:
+            start_minimized = bool(settings.start_minimized)
         return int(run_gui(settings, engine, start_minimized=start_minimized, replay_path=args.replay) or 0)
     finally:
         engine.stop()

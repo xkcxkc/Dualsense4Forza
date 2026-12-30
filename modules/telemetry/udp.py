@@ -41,17 +41,37 @@ def parse_target(spec: str) -> tuple[str, int]:
     return host, port
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
+_WILDCARD_HOSTS = {"", "0.0.0.0", "::"}
+
+
+def _is_self_target(target_host: str, target_port: int,
+                    ignore_port: int | None, ignore_host: str) -> bool:
+    if ignore_port is None or target_port != ignore_port:
+        return False
+    t_host = target_host.strip().lower()
+    i_host = ignore_host.strip().lower()
+    if i_host in _WILDCARD_HOSTS or t_host == i_host:
+        return True
+    return t_host in _LOOPBACK_HOSTS and i_host in _LOOPBACK_HOSTS
+
+
 class UDPForwarder:
-    def __init__(self, targets: list[str] | None = None, enabled: bool = True):
+    def __init__(self, targets: list[str] | None = None, enabled: bool = True,
+                 ignore_port: int | None = None, ignore_host: str = ""):
         self._sockets: dict[int, socket.socket] = {}
         self._destinations: tuple[tuple[socket.socket, tuple], ...] = ()
-        self.set_targets(targets or [], enabled)
+        self.set_targets(targets or [], enabled, ignore_port=ignore_port, ignore_host=ignore_host)
 
-    def set_targets(self, targets: list[str], enabled: bool = True) -> None:
+    def set_targets(self, targets: list[str], enabled: bool = True,
+                    ignore_port: int | None = None, ignore_host: str = "") -> None:
         destinations = []
         for spec in targets if enabled else ():
             try:
                 host, port = parse_target(spec)
+                if _is_self_target(host, port, ignore_port, ignore_host):
+                    _LOGGER.warning("跳过自环 UDP 转发目标 %r", spec)
+                    continue
                 addresses = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
             except (ValueError, OSError):
                 _LOGGER.warning("无法解析 UDP 转发目标 %r", spec)

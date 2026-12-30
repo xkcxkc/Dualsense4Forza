@@ -1,5 +1,6 @@
 """四声道 VCM 合成与可选的 WASAPI 输出。"""
 
+import queue
 import threading
 from collections import deque
 
@@ -166,23 +167,27 @@ class VCMAudioOutput:
         self._name = device_name
         self._rate = sample_rate
         self._stream = None
+        self._running = False
         self._mode = "stopped"
         self._label = ""
         self._lock = threading.Lock()
+        self._ctl_lock = threading.Lock()
+        self._ctl_thread: threading.Thread | None = None
+        self._cmd_q: queue.Queue | None = None
         self._state = None
         self._events = deque()
         self._silence = False
 
     @property
-    def running(self):
-        return self._stream is not None and self._stream.active
+    def running(self) -> bool:
+        return self._running
 
     @property
-    def mode(self):
-        return self._mode if self.running else "stopped"
+    def mode(self) -> str:
+        return self._mode if self._running else "stopped"
 
     @property
-    def device_label(self):
+    def device_label(self) -> str:
         return self._label
 
     def update_state(self, state):
@@ -211,14 +216,33 @@ class VCMAudioOutput:
             self._synth.push_impulses(events)
         buf = self._synth.render_block(frames, state)
         if self._mode == "exclusive":
-            buf *= 32000
-        outdata[:] = buf
+            outdata[:] = (buf * 32000.0).astype(np.int16)
+        else:
+            outdata[:] = buf
 
-    def start(self) -> bool:
-        if self.running:
+    def _control_loop(self, cmd_q: queue.Queue) -> None:
+        """Own PortAudio/WASAPI stream create/start/stop/close on one thread for COM safety."""
+        while True:
+            cmd, done, result = cmd_q.get()
+            if cmd == "start":
+                ok = self._start_impl()
+                if result is not None:
+                    result.append(ok)
+                done.set()
+                if not ok:
+                    return
+            elif cmd == "stop":
+                try:
+                    self._stop_impl()
+                finally:
+                    done.set()
+                return
+
+    def _start_impl(self) -> bool:
+        if self._running:
             return True
         if self._stream is not None:
-            self.stop()
+            self._stop_impl()
         index, label = find_dualsense_audio_device(self._name)
         if index is None:
             return False
@@ -236,15 +260,20 @@ class VCMAudioOutput:
                 stream.start()
             except (RuntimeError, OSError, ValueError, TypeError, getattr(sd, "PortAudioError", OSError)):
                 if stream is not None:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
                 self._mode = "stopped"
                 continue
             self._stream = stream
             self._label = label
+            self._running = True
             return True
         return False
 
-    def stop(self):
+    def _stop_impl(self) -> None:
+        self._running = False
         stream, self._stream = self._stream, None
         self.silence()
         if stream is not None:
@@ -254,6 +283,57 @@ class VCMAudioOutput:
                 stream.close()
         self._mode = "stopped"
         self._label = ""
+
+    def start(self) -> bool:
+        with self._ctl_lock:
+            if self._running:
+                return True
+            if self._ctl_thread is None or not self._ctl_thread.is_alive():
+                self._cmd_q = queue.Queue()
+                self._ctl_thread = threading.Thread(
+                    target=self._control_loop,
+                    args=(self._cmd_q,),
+                    name="VCMControl",
+                    daemon=True,
+                )
+                self._ctl_thread.start()
+            cmd_q = self._cmd_q
+            done = threading.Event()
+            result: list[bool] = []
+            cmd_q.put(("start", done, result))
+        done.wait(10.0)
+        ok = bool(result and result[0])
+        if not ok:
+            with self._ctl_lock:
+                th = self._ctl_thread
+                if th is not None and th is not threading.current_thread():
+                    th.join(timeout=2.0)
+                if th is not None and not th.is_alive():
+                    self._ctl_thread = None
+                    self._cmd_q = None
+        return ok
+
+    def stop(self) -> None:
+        self.silence()
+        with self._ctl_lock:
+            th = self._ctl_thread
+            cmd_q = self._cmd_q
+            if th is None or not th.is_alive() or cmd_q is None:
+                self._stop_impl()
+                self._ctl_thread = None
+                self._cmd_q = None
+                return
+            if th is threading.current_thread():
+                self._stop_impl()
+                return
+            done = threading.Event()
+            cmd_q.put(("stop", done, None))
+        done.wait(5.0)
+        th.join(timeout=5.0)
+        with self._ctl_lock:
+            if self._ctl_thread is th and not th.is_alive():
+                self._ctl_thread = None
+                self._cmd_q = None
 
     def set_device_name(self, name: str):
         if self._name != name:

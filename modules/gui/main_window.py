@@ -1,6 +1,8 @@
 """主窗口与用户操作。"""
+import ctypes
 import logging
 import math
+import sys
 from pathlib import Path
 from time import monotonic
 
@@ -597,7 +599,10 @@ class MainWindow(QMainWindow):
         hid = "BT" if s.hid_transport.upper() in ("BT", "BLUETOOTH") else s.hid_transport
         audio = (f'{t("VCM 4ch")} ({s.vcm_mode})' if s.vcm_running else
                  t("HID Fallback" if s.hid_rumble_fallback else "VCM Offline"))
-        udp = t("Replay") if s.replay_active else f"UDP {s.udp_hz:.0f} Hz" if s.receiving_udp else t("Game Idle")
+        udp = (t("Replay") if s.replay_active
+               else f"UDP :{self.settings.udp_port} · {s.udp_hz:.0f} Hz" if s.receiving_udp
+               else f"UDP :{self.settings.udp_port} · 等待数据" if s.game_running
+               else f"UDP :{self.settings.udp_port} · {t('Game Idle')}")
         pulse = 160 + int(95 * math.sin(monotonic() * 5)) if s.recording else 0
         rec = (f'<span style="color:rgb({pulse},55,55)">●</span> {s.record_rows}  '
                f'{_duration(s.record_duration_s)}' if s.recording else "○ REC")
@@ -636,9 +641,19 @@ class MainWindow(QMainWindow):
 
     def open_dashboard(self):
         self.tabs.setCurrentIndex(0)
+        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        self.show()
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        if sys.platform == "win32":
+            try:
+                hwnd = int(self.winId())
+                user32 = ctypes.windll.user32
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
 
     def showEvent(self, event):
         super().showEvent(event)

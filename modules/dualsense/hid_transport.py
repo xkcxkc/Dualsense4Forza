@@ -172,9 +172,11 @@ class DualSenseHID:
             self._dirty_triggers = True
         self._wake.set()
 
-    def set_audio_haptics_mode(self, enabled: bool):
+    def set_audio_haptics_mode(self, enabled: bool, force: bool = False):
         with self._lock:
-            if self.transport == "BT" or (self._audio == enabled and self._motors == (0, 0)):
+            if self.transport == "BT":
+                return
+            if not force and self._audio == enabled and self._motors == (0, 0):
                 return
             self._audio = enabled
             self._motors = (0, 0)

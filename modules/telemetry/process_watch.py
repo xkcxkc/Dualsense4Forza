@@ -46,9 +46,11 @@ class GameProcessWatcher:
                     name = process.info.get("name")
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
-                if name and _normalize_name(name) in self._names:
-                    running = True
-                    break
+                if name:
+                    norm = _normalize_name(name)
+                    if any(token in norm for token in self._names):
+                        running = True
+                        break
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             return
         else:

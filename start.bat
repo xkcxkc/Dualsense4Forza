@@ -22,8 +22,12 @@ if "%CONSOLE_MODE%"=="1" (
     exit /b %ERRORLEVEL%
 )
 
+set "EXTRA_FLAG=--show"
+echo %ARGS% | findstr /I /C:"--minimized" >nul
+if not errorlevel 1 set "EXTRA_FLAG="
+
 if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" "main.py" %*
+    start "" ".venv\Scripts\pythonw.exe" "main.py" %EXTRA_FLAG% %*
     exit /b 0
 )
 
@@ -32,5 +36,5 @@ if errorlevel 1 (
     echo Neither .venv\Scripts\pythonw.exe nor uv was found.
     pause & exit /b 1
 )
-start "" uv run pythonw "main.py" %*
+start "" uv run pythonw "main.py" %EXTRA_FLAG% %*
 exit /b 0
