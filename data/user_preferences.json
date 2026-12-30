@@ -1,0 +1,49 @@
+{
+  "profiles": {
+    "Default": {
+      "udp_host": "127.0.0.1",
+      "udp_timeout": 0.5,
+      "packet_format": "dash",
+      "pedal_value_max": 255,
+      "accel_deadzone": 0,
+      "brake_deadzone": 0,
+      "enable_brake_static_wall": true,
+      "brake_static_wall_at": 233,
+      "brake_static_wall_force": 255,
+      "enable_abs": false,
+      "abs_brake_threshold": 80,
+      "abs_min_speed_kmh": 15.0,
+      "abs_slip_ratio_threshold": 1.0,
+      "abs_combined_slip_threshold": 1.0,
+      "abs_freq": 255,
+      "abs_amp": 3,
+      "enable_rev_limiter": false,
+      "rev_limit_ratio": 0.93,
+      "rev_limit_freq": 255,
+      "rev_limit_amp": 3,
+      "rev_limit_hold_ms": 90.0,
+      "enable_wheelspin_buzz": false,
+      "wheelspin_amp": 3,
+      "enable_grip_limit_warning": false,
+      "grip_limit_slip_threshold": 0.7,
+      "grip_limit_freq": 255,
+      "grip_limit_amp": 1,
+      "grip_limit_min_speed_kmh": 20.0,
+      "telemetry_lost_exit_s": 60.0
+    }
+  },
+  "active_profile": "Default",
+  "globals": {
+    "udp_port": 5300,
+    "enable_startup_pulse": true,
+    "startup_pulse_force": 150,
+    "enable_reconnect": false,
+    "reconnect_interval_s": 5.0,
+    "controller_lock_serial": "",
+    "check_for_updates": false,
+    "language": "zh",
+    "exit_on_game_close": true,
+    "game_poll_interval_s": 2.0
+  },
+  "version": "1.0.0"
+}

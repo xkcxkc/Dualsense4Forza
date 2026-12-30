@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+data/recordings/
+data/crash.log
+data/*.tmp
+data/*.bak
+dist/
+build/
+*.egg-info/
