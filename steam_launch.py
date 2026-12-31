@@ -1,12 +1,11 @@
 """Silent Steam Launch Options wrapper for Forza Motorsport DualSense v2.
 
 Usage in Steam Launch Options:
-    "<repo>/.venv/Scripts/pythonw.exe" "<repo>/steam_launch.py" %command%
+    wscript.exe "<repo>/start_silent.vbs" %command%
 
-Uses pure stdlib so startup overhead is negligible (<30 ms), starts `main.py --minimized`
-detached with zero console window, and runs the game executable directly as a child
-process with its native working directory so Steam Input / Steam Overlay / cloud saves
-continue working cleanly.
+`uv`'s venv `pythonw.exe` shim uses PE console subsystem on Windows, so Steam should
+invoke `wscript.exe start_silent.vbs %command%` (true GUI subsystem + SW_HIDE) for
+zero console windows. This helper still works standalone with `CREATE_NO_WINDOW`.
 """
 from __future__ import annotations
 
@@ -16,18 +15,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-_DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_CREATE_NO_WINDOW = 0x08000000
 
 
 def build_steam_launch_option(root: Path | None = None) -> str:
-    """Return the exact ready-to-paste Steam Launch Options string."""
+    """Return the exact ready-to-paste zero-window Steam Launch Options string."""
     base = Path(root) if root is not None else ROOT
-    venv_pythonw = base / ".venv" / "Scripts" / "pythonw.exe"
-    exe = venv_pythonw if venv_pythonw.is_file() else Path(sys.executable)
-    launcher = base / "steam_launch.py"
-    return f'"{exe}" "{launcher}" %command%'
+    return f'wscript.exe "{base / "start_silent.vbs"}" %command%'
 
 
 def normalize_game_argv(argv: list[str]) -> list[str]:
@@ -57,7 +53,7 @@ def launch_companion_silent(root: Path | None = None) -> None:
         close_fds=True,
     )
     if sys.platform == "win32":
-        base_flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
+        base_flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
         try:
             subprocess.Popen(cmd, creationflags=base_flags | _CREATE_BREAKAWAY_FROM_JOB, **common)
             return

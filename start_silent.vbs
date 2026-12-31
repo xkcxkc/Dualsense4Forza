@@ -19,7 +19,13 @@ If WScript.Arguments.Count > 0 Then
     For i = 0 To WScript.Arguments.Count - 1
         arg = WScript.Arguments(i)
         If i > 0 Then gameCmd = gameCmd & " "
-        If InStr(arg, " ") > 0 And Left(arg, 1) <> q Then
+        If i = 0 Then
+            If Left(arg, 1) = q And Right(arg, 1) = q Then
+                gameCmd = gameCmd & arg
+            Else
+                gameCmd = gameCmd & q & arg & q
+            End If
+        ElseIf InStr(arg, " ") > 0 And Left(arg, 1) <> q Then
             gameCmd = gameCmd & q & arg & q
         Else
             gameCmd = gameCmd & arg

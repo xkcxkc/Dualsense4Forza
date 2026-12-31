@@ -9,11 +9,8 @@ import steam_launch
 
 
 def test_build_steam_launch_option_quotes_and_command(tmp_path):
-    venv_py = tmp_path / ".venv" / "Scripts" / "pythonw.exe"
-    venv_py.parent.mkdir(parents=True)
-    venv_py.write_bytes(b"")
     opt = steam_launch.build_steam_launch_option(tmp_path)
-    assert opt == f'"{venv_py}" "{tmp_path / "steam_launch.py"}" %command%'
+    assert opt == f'wscript.exe "{tmp_path / "start_silent.vbs"}" %command%'
 
 
 def test_normalize_game_argv_strips_outer_quotes_only():
@@ -60,7 +57,7 @@ def test_main_detaches_companion_with_breakaway_fallback_and_waits_game(tmp_path
     assert comp_kw_1["creationflags"] & steam_launch._CREATE_BREAKAWAY_FROM_JOB
     assert comp_cmd_2[-2:] == [str(tmp_path / "main.py"), "--minimized"]
     assert not (comp_kw_2["creationflags"] & steam_launch._CREATE_BREAKAWAY_FROM_JOB)
-    assert comp_kw_2["creationflags"] & steam_launch._DETACHED_PROCESS
+    assert comp_kw_2["creationflags"] & steam_launch._CREATE_NO_WINDOW
     assert comp_kw_2["creationflags"] & steam_launch._CREATE_NEW_PROCESS_GROUP
     assert comp_kw_2["cwd"] == str(tmp_path)
 
