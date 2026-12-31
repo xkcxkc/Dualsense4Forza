@@ -43,16 +43,36 @@ def test_anti_bounce_sweep():
             if mode == 5:
                 assert not params
                 continue
-            assert max(strengths(params)) <= 3
+            assert max(strengths(params)) <= 2
             if mode == 0x26:
                 seen.add(out.l2_label)
-                assert params[8] >= 30
+                assert params[8] >= 36
                 assert brake >= 20
                 if out.l2_label == "PRELOCK":
-                    assert strengths(params) == [0] + [2] * 9
+                    assert strengths(params) == [0, 0] + [1] * 8
                 else:
-                    assert strengths(params) == [3] * 10
+                    assert strengths(params) == [2] * 10
     assert seen == {"PRELOCK", "LOCKUP"}
+
+
+def test_default_l2_whisper_light_and_late_prelock():
+    mapper, s = TriggerMapper(), Settings()
+    base = dict(is_race_on=True, speed_ms=40, brake=200)
+
+    out_off = mapper.update(TelemetryFrame(**base, tire_slip_ratio_fl=-0.75), s)
+    assert out_off.l2_label == "OFF" and out_off.l2_frame == OFF
+
+    out_pre = mapper.update(TelemetryFrame(**base, tire_slip_ratio_fl=-0.92), s)
+    assert out_pre.l2_label == "PRELOCK"
+    assert out_pre.l2_frame[0] == 0x26
+    assert out_pre.l2_frame[1][8] == 58
+    assert strengths(out_pre.l2_frame[1]) == [0, 0] + [1] * 8
+
+    out_lock = mapper.update(TelemetryFrame(**base, tire_slip_ratio_fl=-1.25), s)
+    assert out_lock.l2_label == "LOCKUP"
+    assert out_lock.l2_frame[0] == 0x26
+    assert out_lock.l2_frame[1][8] == 42
+    assert strengths(out_lock.l2_frame[1]) == [1] * 10
 
 
 @pytest.mark.skipif(not CSV.is_file(), reason="缺少 FM8 实测文件")

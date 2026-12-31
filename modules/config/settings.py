@@ -14,11 +14,11 @@ PRESETS: dict[str, dict[str, object]] = {
         "throttle_shift_gain": 0.85,
         "l2_mode": "micro_hf_anti_bounce",
         "l2_base_resistance": 0,
-        "l2_max_amp": 2,
-        "l2_prelock_start": 0.68,
-        "l2_lock_start": 1.10,
-        "l2_freq_prelock": 46,
-        "l2_freq_lock": 36,
+        "l2_max_amp": 1,
+        "l2_prelock_start": 0.85,
+        "l2_lock_start": 1.12,
+        "l2_freq_prelock": 58,
+        "l2_freq_lock": 42,
         "enable_r2_traction": True,
         "r2_max_amp": 2,
         "r2_slip_start": 0.60,
@@ -186,11 +186,11 @@ class Settings:
     # L2 anti-bounce brake trigger
     l2_mode: str = "micro_hf_anti_bounce"
     l2_base_resistance: int = 0
-    l2_max_amp: int = 2
-    l2_prelock_start: float = 0.68
-    l2_lock_start: float = 1.10
-    l2_freq_prelock: int = 46
-    l2_freq_lock: int = 36
+    l2_max_amp: int = 1
+    l2_prelock_start: float = 0.85
+    l2_lock_start: float = 1.12
+    l2_freq_prelock: int = 58
+    l2_freq_lock: int = 42
 
     # R2 traction / oversteer trigger
     enable_r2_traction: bool = True

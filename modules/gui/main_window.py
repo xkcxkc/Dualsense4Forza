@@ -547,7 +547,7 @@ class MainWindow(QMainWindow):
     def refresh_devices(self):
         self._devices_loaded = True
         for key, enumerate_devices, field in (
-                ("audio_device_name", list_audio_devices, "name"),
+                ("audio_device_name", lambda: list_audio_devices(refresh=not self.engine.vcm.running), "name"),
                 ("controller_lock_serial", enumerate_dualsenses, "serial_number")):
             box = self._system[key]
             selected = box.currentData()

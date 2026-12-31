@@ -19,6 +19,9 @@ from ..telemetry import (
 
 log = logging.getLogger(__name__)
 _ZERO = (0.0, 0.0, 0.0, 0.0)
+_VCM_KEEPALIVE_ACTIVE_S = 0.20
+_VCM_KEEPALIVE_IDLE_S = 2.0
+_VCM_PEDAL_REASSERT_DELAY_S = 0.06
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,7 @@ class RuntimeEngine:
         self._active = False
         self._prev_triggers = None
         self._prev_leds: int | None = None
+        self._prev_pedal_edges: tuple[bool, bool] | None = None
         self._mode_key = None
         self._device = s.audio_device_name
         self._next_audio = self._next_mode = self._next_watch = 0.0
@@ -232,6 +236,7 @@ class RuntimeEngine:
         self._triggers.reset()
         self._active = False
         self._prev_triggers = self._prev_leds = self._mode_key = None
+        self._prev_pedal_edges = None
         self._publish(macro_left=0., macro_right=0., micro_left=0., micro_right=0.,
                       front_lock_l=0., front_lock_r=0., rear_slip_l=0., rear_slip_r=0.,
                       oversteer_index=0., l2_label="IDLE", r2_label="IDLE",
@@ -272,7 +277,8 @@ class RuntimeEngine:
             if key != self._mode_key:
                 self._prev_triggers = None
             self._mode_key = key
-            self._next_mode = now + 2
+            interval = _VCM_KEEPALIVE_ACTIVE_S if self._active else _VCM_KEEPALIVE_IDLE_S
+            self._next_mode = now + interval
 
     def _service_audio(self, now):
         if self._audio_thread and self._audio_thread.is_alive():
@@ -417,6 +423,11 @@ class RuntimeEngine:
             if self._test_cancel:
                 self._neutral()
             self._active = True
+            pedals = (f.accel >= 30, f.brake >= 30)
+            if (self._prev_pedal_edges is not None and pedals != self._prev_pedal_edges
+                    and self._audio_ready()):
+                self._next_mode = min(self._next_mode, now + _VCM_PEDAL_REASSERT_DELAY_S)
+            self._prev_pedal_edges = pedals
             self._mode(now)
             state = self._haptics.update(f, s, dt, cue)
             out = self._triggers.update(f, s, now, cue)
@@ -617,7 +628,11 @@ class RuntimeEngine:
                         return
                     if kind == "l2_micro":
                         off = adaptive_trigger.off()
-                        left = adaptive_trigger.vibrate_zones(amp=2, freq=46, start_zone=1, wall_zones=0)
+                        s = self.settings
+                        amp = max(1, min(int(s.l2_max_amp), 1 if s.l2_mode == "micro_hf_anti_bounce" else 2))
+                        freq = max(32, min(68, int(s.l2_freq_prelock)))
+                        start_z = 2 if s.l2_mode == "micro_hf_anti_bounce" else 1
+                        left = adaptive_trigger.vibrate_zones(amp=amp, freq=freq, start_zone=start_z, wall_zones=0)
                         self.hid.set_triggers(off if step else left, off)
                         delay = 0. if step else .6
                     elif not self._audio_ready():

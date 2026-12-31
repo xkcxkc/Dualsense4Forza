@@ -227,3 +227,63 @@ def test_curb_material_tier_differentiation():
     assert h_stereo.macro_left > h_stereo.macro_right * 1.3
     assert h_stereo.macro_freq_left != h_stereo.macro_freq_right
 
+
+def test_list_audio_devices_refresh_flag(monkeypatch):
+    import sys
+    import types
+    from modules.dualsense import vcm_audio
+
+    refreshes = []
+    monkeypatch.setattr(vcm_audio, "refresh_audio_devices", lambda: refreshes.append(True) or True)
+    fake_sd = types.SimpleNamespace(
+        PortAudioError=RuntimeError,
+        query_hostapis=lambda: [{"name": "Windows WASAPI"}],
+        query_devices=lambda: [{
+            "name": "DualSense Wireless Controller",
+            "hostapi": 0,
+            "max_output_channels": 4,
+            "default_samplerate": 48000.0,
+        }],
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    vcm_audio.list_audio_devices()
+    assert len(refreshes) == 0
+    devices = vcm_audio.list_audio_devices(refresh=True)
+    assert len(refreshes) == 1
+    assert len(devices) == 1 and devices[0]["is_dualsense"] is True
+
+
+def test_vcm_output_refreshes_portaudio_on_hotplug_and_stale_index(monkeypatch):
+    from modules.dualsense import vcm_audio
+
+    # Case 1: controller powered on after PortAudio initialized
+    calls_1 = []
+    opened_1 = []
+
+    def fake_find_1(preferred_name="", refresh=False):
+        calls_1.append((preferred_name, refresh))
+        return (25, "DualSense") if refresh else (None, "")
+
+    out_1 = vcm_audio.VCMAudioOutput()
+    monkeypatch.setattr(vcm_audio, "find_dualsense_audio_device", fake_find_1)
+    monkeypatch.setattr(out_1, "_try_open", lambda idx, lbl: opened_1.append((idx, lbl)) or True)
+    assert out_1._start_impl() is True
+    assert calls_1 == [("", False), ("", True)]
+    assert opened_1 == [(25, "DualSense")]
+
+    # Case 2: stale device index after sleep/wake
+    calls_2 = []
+    opened_2 = []
+
+    def fake_find_2(preferred_name="", refresh=False):
+        calls_2.append((preferred_name, refresh))
+        return (25, "DualSense") if refresh else (9, "DualSense")
+
+    out_2 = vcm_audio.VCMAudioOutput()
+    monkeypatch.setattr(vcm_audio, "find_dualsense_audio_device", fake_find_2)
+    monkeypatch.setattr(out_2, "_try_open", lambda idx, lbl: opened_2.append((idx, lbl)) or idx == 25)
+    assert out_2._start_impl() is True
+    assert calls_2 == [("", False), ("", True)]
+    assert opened_2 == [(9, "DualSense"), (25, "DualSense")]
+

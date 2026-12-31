@@ -18,6 +18,9 @@ _BT_CRC_SEED = zlib.crc32(b"\xA2")
 _USB = dict(size=64, offset=1)
 _BT = dict(size=78, offset=2)
 TRIG_FLAGS = 0x04 | 0x08
+# valid_flag0 (buf[base]) bit 0 = EnableRumbleEmulation, bit 1 = UseRumbleNotHaptics
+# (disables audio haptics per SDL_hidapi_ps5.c and awalol/DS5Dongle src/utils.h).
+# Clearing both bits 0x01 and 0x02 restores USB/BT VCM audio haptics.
 _NEUTRAL = (trigger.off(), trigger.off())
 
 
@@ -286,7 +289,7 @@ class DualSenseHID:
         self._serial_number = ""
         if dev is not None:
             try:
-                _write(dev, _report(self.lay, TRIG_FLAGS | 3))
+                _write(dev, _report(self.lay, TRIG_FLAGS))
                 _write(dev, _led_report(self.lay, 0x04))
             except (OSError, RuntimeError):
                 pass
@@ -302,11 +305,12 @@ class DualSenseHID:
             player_leds = self._player_leds
         if mode:
             if audio:
-                flags = (0x02 | 0x20 | 0x80) if (speaker and self.lay is _USB) else 0x02
-                _write(self.dev, _report(self.lay, flags, motors=motors,
+                flags = (0x20 | 0x80) if (speaker and self.lay is _USB) else 0x00
+                _write(self.dev, _report(self.lay, flags, motors=(0, 0),
                                          speaker_volume=speaker_vol if speaker else None))
             else:
-                _write(self.dev, _report(self.lay, 0x03, motors=motors))
+                flags = 0x03 if any(motors) else 0x00
+                _write(self.dev, _report(self.lay, flags, motors=motors))
         if triggers:
             _write(self.dev, _report(self.lay, TRIG_FLAGS, effects))
         if leds:

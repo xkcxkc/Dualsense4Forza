@@ -7,9 +7,11 @@ shell.CurrentDirectory = folder
 q = Chr(34)
 
 ' Silently launch the tray companion (single-instance mutex handles duplicates)
+On Error Resume Next
 shell.Run q & folder & "\.venv\Scripts\pythonw.exe" & q & " " & q & folder & "\main.py" & q & " --minimized", 0, False
+On Error GoTo 0
 
-' Optional Steam %command% passthrough if invoked via: wscript.exe "...\start_silent.vbs" %command%
+' Optional Steam %command% passthrough if invoked via: "C:\Windows\System32\wscript.exe" "...\start_silent.vbs" %command%
 If WScript.Arguments.Count > 0 Then
     gameDir = fso.GetParentFolderName(WScript.Arguments(0))
     If Len(gameDir) > 0 And fso.FolderExists(gameDir) Then

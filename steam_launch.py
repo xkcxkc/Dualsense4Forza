@@ -1,14 +1,16 @@
 """Silent Steam Launch Options wrapper for Forza Motorsport DualSense v2.
 
 Usage in Steam Launch Options:
-    wscript.exe "<repo>/start_silent.vbs" %command%
+    "C:\\Windows\\System32\\wscript.exe" "<repo>/start_silent.vbs" %command%
 
 `uv`'s venv `pythonw.exe` shim uses PE console subsystem on Windows, so Steam should
-invoke `wscript.exe start_silent.vbs %command%` (true GUI subsystem + SW_HIDE) for
-zero console windows. This helper still works standalone with `CREATE_NO_WINDOW`.
+invoke the full quoted `wscript.exe` path with `start_silent.vbs %command%` (true GUI
+subsystem + SW_HIDE) for zero console windows. This helper still works standalone with
+`CREATE_NO_WINDOW`.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,10 +22,17 @@ _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _CREATE_NO_WINDOW = 0x08000000
 
 
+def _wscript_path() -> Path:
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    if sys_root.lower() == r"c:\windows":
+        sys_root = r"C:\Windows"
+    return Path(sys_root) / "System32" / "wscript.exe"
+
+
 def build_steam_launch_option(root: Path | None = None) -> str:
     """Return the exact ready-to-paste zero-window Steam Launch Options string."""
     base = Path(root) if root is not None else ROOT
-    return f'wscript.exe "{base / "start_silent.vbs"}" %command%'
+    return f'"{_wscript_path()}" "{base / "start_silent.vbs"}" %command%'
 
 
 def normalize_game_argv(argv: list[str]) -> list[str]:

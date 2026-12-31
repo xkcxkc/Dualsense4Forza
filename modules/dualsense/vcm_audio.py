@@ -222,11 +222,34 @@ class VCMAudioSynth:
         return out
 
 
-def list_audio_devices() -> list[dict]:
+_PA_LOCK = threading.Lock()
+
+
+def refresh_audio_devices() -> bool:
+    """Re-initialize PortAudio so hot-plugged USB audio devices become visible.
+
+    Only call when no PortAudio stream is open.
+    """
     try:
         import sounddevice as sd
-        hosts = sd.query_hostapis()
-        devices = sd.query_devices()
+        with _PA_LOCK:
+            if hasattr(sd, "_terminate") and hasattr(sd, "_initialize"):
+                sd._terminate()
+                sd._initialize()
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def list_audio_devices(refresh: bool = False) -> list[dict]:
+    if refresh:
+        refresh_audio_devices()
+    try:
+        import sounddevice as sd
+        with _PA_LOCK:
+            hosts = sd.query_hostapis()
+            devices = sd.query_devices()
     except (ImportError, OSError):
         return []
     except (RuntimeError, getattr(sd, "PortAudioError", OSError)):
@@ -243,8 +266,8 @@ def list_audio_devices() -> list[dict]:
     return result
 
 
-def find_dualsense_audio_device(preferred_name: str = "") -> tuple[int | None, str]:
-    devices = list_audio_devices()
+def find_dualsense_audio_device(preferred_name: str = "", refresh: bool = False) -> tuple[int | None, str]:
+    devices = list_audio_devices(refresh=refresh)
     key = preferred_name.strip().casefold()
     if key:
         for device in devices:
@@ -332,26 +355,20 @@ class VCMAudioOutput:
                     done.set()
                 return
 
-    def _start_impl(self) -> bool:
-        if self._running:
-            return True
-        if self._stream is not None:
-            self._stop_impl()
-        index, label = find_dualsense_audio_device(self._name)
-        if index is None:
-            return False
+    def _try_open(self, index: int, label: str) -> bool:
         import sounddevice as sd
         for mode, dtype in (("exclusive", "int16"), ("shared", "float32")):
             stream = None
             try:
-                rate = int(sd.query_devices(index)["default_samplerate"] or self._rate)
-                settings = dict(device=index, samplerate=rate, channels=CHANNELS, dtype=dtype,
-                                extra_settings=sd.WasapiSettings(exclusive=mode == "exclusive"))
-                sd.check_output_settings(**settings)
-                self._synth = VCMAudioSynth(rate)
-                self._mode = mode
-                stream = sd.OutputStream(**settings, blocksize=round(rate * .01), callback=self._callback)
-                stream.start()
+                with _PA_LOCK:
+                    rate = int(sd.query_devices(index)["default_samplerate"] or self._rate)
+                    settings = dict(device=index, samplerate=rate, channels=CHANNELS, dtype=dtype,
+                                    extra_settings=sd.WasapiSettings(exclusive=mode == "exclusive"))
+                    sd.check_output_settings(**settings)
+                    self._synth = VCMAudioSynth(rate)
+                    self._mode = mode
+                    stream = sd.OutputStream(**settings, blocksize=round(rate * .01), callback=self._callback)
+                    stream.start()
             except (RuntimeError, OSError, ValueError, TypeError, getattr(sd, "PortAudioError", OSError)):
                 if stream is not None:
                     try:
@@ -364,6 +381,24 @@ class VCMAudioOutput:
             self._label = label
             self._running = True
             return True
+        return False
+
+    def _start_impl(self) -> bool:
+        if self._running:
+            return True
+        if self._stream is not None:
+            self._stop_impl()
+        index, label = find_dualsense_audio_device(self._name)
+        refreshed = False
+        if index is None:
+            refreshed = True
+            index, label = find_dualsense_audio_device(self._name, refresh=True)
+        if index is not None and self._try_open(index, label):
+            return True
+        if not refreshed:
+            index, label = find_dualsense_audio_device(self._name, refresh=True)
+            if index is not None and self._try_open(index, label):
+                return True
         return False
 
     def _stop_impl(self) -> None:

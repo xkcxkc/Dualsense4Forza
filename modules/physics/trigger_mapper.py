@@ -65,13 +65,14 @@ class TriggerMapper:
             low, high, cap = (18, 28, 5) if locked else (26, 34, 3)
             floor = 2 if locked else 1
         else:
-            low, high, cap = (32, 48, 3) if locked else (32, 56, 2)
+            low, high, cap = (36, 60, 2) if locked else (40, 68, 1)
             floor = 1
         freq = s.l2_freq_lock if locked else s.l2_freq_prelock
         freq = max(low, min(high, int(freq)))
         cap = min(cap, int(s.l2_max_amp))
         amp = min(cap, max(floor, round(cap * s.brake_feedback_gain)))
-        return _zones(amp, freq, 0 if locked else 1), "LOCKUP" if locked else "PRELOCK", amp / 8
+        start = 0 if locked else (1 if s.l2_mode == "pulse_abs" else 2)
+        return _zones(amp, freq, start), "LOCKUP" if locked else "PRELOCK", amp / 8
 
     def _throttle(self, f: TelemetryFrame, s: Settings, now: float,
                   cue: ShiftCueEvent | None) -> tuple[Frame, str, float]:

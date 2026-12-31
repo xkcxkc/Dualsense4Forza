@@ -10,7 +10,12 @@ import steam_launch
 
 def test_build_steam_launch_option_quotes_and_command(tmp_path):
     opt = steam_launch.build_steam_launch_option(tmp_path)
-    assert opt == f'wscript.exe "{tmp_path / "start_silent.vbs"}" %command%'
+    wscript = steam_launch._wscript_path()
+    assert opt == f'"{wscript}" "{tmp_path / "start_silent.vbs"}" %command%'
+    exe = opt.split('"')[1]
+    assert Path(exe).is_absolute()
+    if steam_launch.sys.platform == "win32":
+        assert Path(exe).is_file()
 
 
 def test_normalize_game_argv_strips_outer_quotes_only():
@@ -87,6 +92,8 @@ def test_main_launches_game_even_if_companion_fails_and_handles_no_args(tmp_path
 def test_start_silent_vbs_has_command_passthrough():
     vbs = Path(__file__).resolve().parents[1] / "start_silent.vbs"
     text = vbs.read_text(encoding="utf-8")
+    assert "On Error Resume Next" in text
+    assert "On Error GoTo 0" in text
     assert "--minimized" in text
     assert "WScript.Arguments" in text
     assert "shell.Run gameCmd, 1, True" in text
