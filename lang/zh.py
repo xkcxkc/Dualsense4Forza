@@ -192,4 +192,9 @@ STRINGS = {
     "Using default": "使用默认配置",
     "No car detected (edits save to global default)": "未检测到车辆（修改将保存到通用默认）",
     "Reset Car to Default": "重置当前车辆为默认",
+
+    # Steam Launch Option
+    "Steam Launch Option": "Steam 自动启动项",
+    "Copy Steam Launch Option": "复制 Steam 启动项",
+    "Copied Steam launch option! Paste into FM8 Properties -> General -> Launch Options.": "✓ 已复制 Steam 启动项，粘贴到 FM8 属性 → 通用 → 启动选项即可。",
 }

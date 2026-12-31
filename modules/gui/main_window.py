@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
 )
 
 from lang import t
-from modules.config import Settings, preferences, profiles
+from modules.config import Settings, paths, preferences, profiles
 from modules.config.settings import PRESET_META, VALID_L2_MODES, apply_preset
+from steam_launch import build_steam_launch_option
 from modules.dualsense.hid_transport import enumerate_dualsenses
 from modules.dualsense.vcm_audio import list_audio_devices
 from modules.engine import LiveSnapshot, RuntimeEngine
@@ -499,6 +500,12 @@ class MainWindow(QMainWindow):
             self._field(sys, key, label)
         self._field(sys, "language", "Language", ("中文", "zh"), ("English", "en"))
         sys.addRow(QLabel(t("Restart app to apply language change.")))
+        self._steam_opt_input = QLineEdit(build_steam_launch_option(paths.ROOT))
+        self._steam_opt_input.setReadOnly(True)
+        sys.addRow(t("Steam Launch Option"), _row(
+            self._steam_opt_input,
+            _button("Copy Steam Launch Option", self._copy_steam_launch_option),
+        ))
         hud_box = _group(layout, "In-Game HUD Overlay", QFormLayout)
         for key, label in (
                 ("hud_enabled", "Enable HUD Overlay"),
@@ -635,6 +642,11 @@ class MainWindow(QMainWindow):
         preferences.save(self.settings)
         self._sync_hud_controls()
         self._poll()
+
+    def _copy_steam_launch_option(self):
+        text = self._steam_opt_input.text()
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage(t("Copied Steam launch option! Paste into FM8 Properties -> General -> Launch Options."), 5000)
 
     def toggle_hud(self):
         self.hud.toggle_enabled()
